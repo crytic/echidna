@@ -355,6 +355,28 @@ visitCoverage CoverageCache{opIxMap, covVec = Just vec} depth pc visits
 visitCoverage _ _ _ visits = pure visits
 
 visitBlock :: CoverageCache -> StackDepths -> U.Vector Int -> RunVisits -> IO RunVisits
+visitBlock CoverageCache{opIxMap, covVec = Just vec} depth pcs visits
+  | not (U.null pcs), lastPC < VMut.length vec =
+      if depth == 0 then pure (withVisit (grewDuring visits) lastPC)
+      else check 0
+  where
+    n = U.length pcs
+    -- Predecoded PC arrays are nonnegative and strictly increasing.
+    lastPC = U.unsafeIndex pcs (n-1)
+    (_, depthBits, _) = VMut.unzip3 vec
+
+    check !i
+      | i == n = pure (withVisit (grewDuring visits) lastPC)
+      | otherwise = do
+          let pc = U.unsafeIndex pcs i
+          seen <- VMut.unsafeRead depthBits pc
+          if seen .&. depth /= 0 then check (i+1) else record i (grewDuring visits)
+
+    record !i !grew
+      | i == n = pure (withVisit grew lastPC)
+      | otherwise = do
+          changed <- recordPC opIxMap vec depth (U.unsafeIndex pcs i) grew
+          record (i+1) changed
 visitBlock CoverageCache{opIxMap, covVec = Just vec} depth pcs visits = loop 0 (grewDuring visits) (-1)
   where
     loop !i !grew !lastPC
