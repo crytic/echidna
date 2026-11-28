@@ -234,10 +234,26 @@
 
       in
       {
-        packages.echidna = echidna pkgs;
-        packages.default = echidna pkgs;
-
-        packages.echidna-redistributable = echidnaRedistributable;
+        packages = {
+          echidna = echidna pkgs;
+          default = echidna pkgs;
+          echidna-redistributable = echidnaRedistributable;
+        } // pkgs.lib.optionalAttrs (system == "aarch64-darwin") {
+          echidna-llvm-executor =
+            let
+              llvm = pkgs.llvmPackages_20.llvm;
+            in
+            pkgs.haskell.lib.overrideCabal (echidna pkgs) (old: {
+              postPatch = (old.postPatch or "") + ''
+                substituteInPlace lib/Echidna/Exec.hs \
+                  --replace-fail 'module Echidna.Exec' $'{-# OPTIONS_GHC -fllvm #-}\nmodule Echidna.Exec'
+              '';
+              configureFlags = (old.configureFlags or [ ]) ++ [
+                "--ghc-option=-pgmlo${llvm}/bin/opt"
+                "--ghc-option=-pgmlc${llvm}/bin/llc"
+              ];
+            });
+        };
 
         devShells = with pkgs; {
           default = (hspkgs pkgs).shellFor {
