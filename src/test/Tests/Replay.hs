@@ -6,6 +6,7 @@ import Data.Aeson (FromJSON(..), eitherDecodeStrict, withObject, (.:), (.:?))
 import Data.IORef (readIORef)
 import Data.List (intercalate)
 import Data.List.NonEmpty (NonEmpty(..))
+import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -17,15 +18,17 @@ import Test.Tasty.HUnit (assertBool, assertFailure, testCase, (@?=))
 
 import EVM.ABI (AbiValue(..))
 import EVM.Types (VM, VMType(Concrete))
+import EVM.Types qualified as EVM
 
-import Echidna.Solidity (compileContracts)
+import Echidna.Exec (execTx)
 import Echidna.MCP (concreteTxs)
 import Echidna.MCP.Parse (parseFuzzSequence)
+import Echidna.Solidity (compileContracts)
 import Echidna.Types.Config (EConfig(..), Env(..))
 import Echidna.Types.Corpus (corpusSize)
 import Echidna.Types.Coverage (coverageStats)
 import Echidna.Types.Solidity (SolConf(..))
-import Echidna.Types.Tx (Tx, TxConf(..), basicTx)
+import Echidna.Types.Tx (Tx, TxConf(..), TxResult(Stop, ErrorRevert), basicTx, getResult)
 import Echidna.Worker.Replay (executeSeq)
 
 import Common (loadSolTests, solcV, testConfig, withSolcVersion)
@@ -88,6 +91,19 @@ replayTests = testGroup "Sequence replay"
       -- An assertion failure is what the caller is after, so it is reported
       -- even though the sequence reverted earlier.
       report.failedTxIndex @?= Just 3
+
+  , testCase "successful and reverted calls clear transient storage" $ do
+      (vm, env, call) <- load "assert/revert.sol"
+      let mark c = c { EVM.tStorage = EVM.ConcreteStore (Map.singleton 3 29) } :: EVM.Contract
+          contracts = Map.map mark vm.env.contracts
+          start = vm { EVM.env = vm.env { EVM.contracts = contracts } }
+      forM_ [(call "assert_revert" [AbiUInt 256 1], Stop), (call "assert_unreachable" [], ErrorRevert)] $
+        \(tx, expected) -> do
+          (result, after) <- runReaderT (execTx start tx) env
+          getResult result @?= expected
+          assertBool "deployed accounts remain in the VM" (not (Map.null after.env.contracts))
+          forM_ after.env.contracts $ \account ->
+            account.tStorage @?= EVM.ConcreteStore mempty
 
   , testCase "counts a failed solidity assert as an assertion failure" $
       withSolcVersion (Just (>= solcV (0,8,0))) $ do

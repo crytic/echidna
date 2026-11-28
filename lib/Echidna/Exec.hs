@@ -109,7 +109,12 @@ execTxWith executeTx tx = do
       _ -> do
         vmResult <- runFully
         handleErrorsAndConstruction vmResult vmBeforeTx
-        fromEVM clearTStorages
+        -- hevm finalizes successful calls before returning the result.
+        -- Reversions can restore the VM snapshot taken before the transaction.
+        case (vmResult, tx.call) of
+          (VMSuccess _, SolCall _) -> pure ()
+          (VMSuccess _, SolCalldata _) -> pure ()
+          _ -> fromEVM clearTStorages
         pure vmResult
   where
   runFully = do
