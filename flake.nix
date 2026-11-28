@@ -256,12 +256,11 @@
             withLlvmExecutor = llvm: withLlvmModule llvm "lib/Echidna/Exec.hs" "Echidna.Exec";
           in {
             echidna-llvm-executor = withLlvmExecutor defaultLlvm (echidna pkgs);
-            echidna-llvm-blocks = pkgs.lib.makeOverridable ({ llvm ? defaultLlvm }:
-              let
-                engine = withLlvmModule llvm "src/EVM/Concrete/Blocks.hs"
-                  "EVM.Concrete.Blocks" (hevm pkgs);
-              in withLlvmExecutor llvm (echidnaWithHevm pkgs engine)
-            ) { };
+            echidna-llvm-blocks = pkgs.lib.makeOverridable ({
+              llvm ? defaultLlvm,
+              hevmPackage ? withLlvmModule llvm "src/EVM/Concrete/Blocks.hs"
+                "EVM.Concrete.Blocks" (hevm pkgs),
+            }: withLlvmExecutor llvm (echidnaWithHevm pkgs hevmPackage)) { };
           }
         );
 
