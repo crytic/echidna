@@ -7,7 +7,6 @@ import Control.Monad.Extra (whenM)
 import Control.Monad.Reader (ReaderT(runReaderT))
 import Control.Monad.ST (stToIO)
 import Control.Monad.State (runStateT)
-import Data.Foldable (toList)
 import Data.List (find, partition, isSuffixOf, (\\))
 import Data.List.NonEmpty (NonEmpty((:|)))
 import Data.List.NonEmpty qualified as NE
@@ -502,7 +501,10 @@ extremeConstants =
     (\i -> Set.fromList [mkSmallAbiInt i, mkLargeAbiInt i, mkLargeAbiUInt i]) <$> commonTypeSizes
 
 returnTypes :: [SolcContract] -> Text -> Maybe AbiType
-returnTypes cs t = do
-  method <- find ((== t) . (.name)) $ concatMap (toList . (.abiMap)) cs
-  (_, abiType) <- listToMaybe method.output
-  pure abiType
+returnTypes contracts =
+  let -- The first method of a given name can have no return values.
+      types = Map.fromListWith (\_ first -> first)
+        [ (method.name, snd <$> listToMaybe method.output)
+        | contract <- contracts, method <- Map.elems contract.abiMap
+        ]
+  in \name -> Map.findWithDefault Nothing name types

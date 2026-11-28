@@ -2,13 +2,17 @@ module Tests.Compile (compilationTests) where
 
 import Control.Monad (void)
 import Control.Monad.Catch (catch)
+import Data.Map qualified as Map
 import Data.SemVer qualified
 import Data.Text (Text)
 import Test.Tasty (TestTree, testGroup)
-import Test.Tasty.HUnit (testCase, assertBool)
+import Test.Tasty.HUnit (assertBool, testCase, (@?=))
+
+import EVM.ABI (AbiType(..))
+import EVM.Solidity (BuildOutput(..), Contracts(..))
 
 import Common (testConfig, solcV, withSolcVersion, loadSolTests)
-import Echidna.Solidity (compileContracts)
+import Echidna.Solidity (chooseContract, compileContracts, returnTypes)
 import Echidna.Types.Config (EConfig(..))
 import Echidna.Types.Solidity (SolConf(..), SolException(..))
 
@@ -36,6 +40,17 @@ compilationTests = testGroup "Compilation and loading tests"
       \case PropertyWithoutReturn _ -> True; _ -> False
   , loadFailsWith "bad/optaliased.sol" Nothing "optimization" "failed to warn on optimization with wrong return" $
       \case OptimizationWithWrongReturn _ -> True; _ -> False
+  , testCase "first method determines the return type" $ do
+      build <- compileContracts testConfig.solConf (pure "basic/return-types.sol")
+      let Contracts compiled = build.contracts
+          contracts = Map.elems compiled
+      empty <- chooseContract contracts (Just "NoOutput")
+      pair <- chooseContract contracts (Just "TwoOutputs")
+      let lookupEmptyFirst = returnTypes [empty, pair]
+          lookupPairFirst = returnTypes [pair, empty]
+      lookupEmptyFirst "value" @?= Nothing
+      lookupPairFirst "value" @?= Just (AbiUIntType 256)
+      lookupPairFirst "absent" @?= Nothing
   ]
 
 loadFails :: FilePath -> Maybe Text -> String -> (SolException -> Bool) -> TestTree
