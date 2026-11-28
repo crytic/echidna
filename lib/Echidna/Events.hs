@@ -91,6 +91,13 @@ hasEventNamed name dappInfo vm = any (any isNamed) (traceForest vm)
         Nothing -> False
     _ -> False
 
+-- | Prepare a named-event query for repeated calls against one compiled ABI.
+prepareEventQuery :: Text -> DappInfo -> VM Concrete -> Bool
+prepareEventQuery name dapp
+  | any (\(Event declared _ _) -> declared == name) dapp.eventMap = hasEventNamed name dapp
+  | otherwise = const False
+{-# NOINLINE prepareEventQuery #-}
+
 -- | Extract all non‑indexed event values emitted between two VM states.
 extractEventValues :: DappInfo -> VM Concrete -> VM Concrete -> Map AbiType (Set AbiValue)
 extractEventValues dappInfo vm vm' =

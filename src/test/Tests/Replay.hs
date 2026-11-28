@@ -24,10 +24,12 @@ import Echidna.Exec (execTx)
 import Echidna.MCP (concreteTxs)
 import Echidna.MCP.Parse (parseFuzzSequence)
 import Echidna.Solidity (compileContracts)
+import Echidna.Test (createTest, prepareTestChecks)
 import Echidna.Types.Config (EConfig(..), Env(..))
 import Echidna.Types.Corpus (corpusSize)
 import Echidna.Types.Coverage (coverageStats)
 import Echidna.Types.Solidity (SolConf(..))
+import Echidna.Types.Test (EchidnaTest(..), TestType(CallTest), TestValue(BoolValue))
 import Echidna.Types.Tx (Tx, TxConf(..), TxResult(Stop, ErrorRevert), basicTx, getResult)
 import Echidna.Worker.Replay (executeSeq)
 
@@ -104,6 +106,17 @@ replayTests = testGroup "Sequence replay"
           assertBool "deployed accounts remain in the VM" (not (Map.null after.env.contracts))
           forM_ after.env.contracts $ \account ->
             account.tStorage @?= EVM.ConcreteStore mempty
+
+  , testCase "prepared call checks respect replacement callbacks with the same name" $ do
+      (vm, env, _) <- loadReverting
+      let callCheck result = createTest $ CallTest "custom" (\_ _ -> BoolValue result)
+          original = callCheck True
+          replacement = callCheck False
+      check <- prepareTestChecks env.dapp original.testType
+      (first, _) <- runReaderT (check original vm) env
+      (second, _) <- runReaderT (check replacement vm) env
+      first @?= BoolValue True
+      second @?= BoolValue False
 
   , testCase "counts a failed solidity assert as an assertion failure" $
       withSolcVersion (Just (>= solcV (0,8,0))) $ do
