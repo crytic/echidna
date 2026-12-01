@@ -1,9 +1,9 @@
 ## Unreleased
 
+* Updated hevm to `e657881c` with fixes for tuple ABI signatures and EVM execution, improved symbolic arithmetic, symbolic array inputs such as `uint256[]`, and lower memory use during path exploration.
 * Verification reports an error instead of a false proof when a method's minimum ABI calldata size exceeds the symbolic buffer limit
 * Function selectors of the compiled contracts are computed once, instead of hashing the signature again for every generated transaction
-* Updated hevm to `87598e81`, with improved symbolic arithmetic, canonical tuple ABI signatures, and EVM execution fixes
-* Experimental stateful symbolic checks use hevm's invariant API to falsify native properties and no-argument assertions after a zero-value call, including from corpus prefixes
+* Experimental stateful symbolic checks use hevm's invariant driver to check native properties and no-argument assertions across bounded transaction sequences, including from corpus prefixes
 
 ## 2.4.0
 
