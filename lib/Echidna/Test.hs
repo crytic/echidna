@@ -291,9 +291,9 @@ checkStatefulWith :: (VM Concrete -> Bool) -> VM Concrete -> BS.ByteString -> Ad
 checkStatefulWith eventFailure vm sel addr =
   let
     -- Whether the last transaction called the function under test.
-    isCorrectFn = BS.isPrefixOf sel (forceBuf vm.state.calldata)
+    isCorrectFn = BS.isPrefixOf sel (forceBuf vm.state.callEnv.calldata)
     -- Whether the last transaction executed a function on the contract `addr`.
-    isCorrectAddr = LitAddr addr == vm.state.codeContract
+    isCorrectAddr = LitAddr addr == vm.state.callEnv.codeContract
     isCorrectTarget = isCorrectFn && isCorrectAddr
     -- Whether the last transaction executed opcode 0xfe, meaning an assertion failure.
     isAssertionFailure = case vm.result of
@@ -316,9 +316,9 @@ checkFoundryAssertion
 checkFoundryAssertion vm name sel addr = do
   let
     -- Whether the last transaction has any value
-    hasValue = vm.state.callvalue /= Lit 0
+    hasValue = vm.state.callEnv.callvalue /= Lit 0
     -- Whether the last transaction called the function under test.
-    isCorrectFn = BS.isPrefixOf sel (forceBuf vm.state.calldata)
+    isCorrectFn = BS.isPrefixOf sel (forceBuf vm.state.callEnv.calldata)
     isAssertionFailure
       -- "testFail" functions are expected to revert, so the test only fails
       -- when the call succeeds.
@@ -336,7 +336,7 @@ checkFoundryAssertion vm name sel addr = do
               || isFoundrySymbolicName name
           Just (VMFailure _) -> True
           _ -> False
-    isCorrectAddr = LitAddr addr == vm.state.codeContract
+    isCorrectAddr = LitAddr addr == vm.state.callEnv.codeContract
     isCorrectTarget = isCorrectFn && isCorrectAddr
     isFailure = not hasValue && (isCorrectTarget && isAssertionFailure)
   pure (BoolValue (not isFailure), vm)

@@ -130,10 +130,10 @@
           pkgs:
           pkgs.lib.pipe
             ((hspkgs pkgs).callCabal2nix "hevm" (pkgs.fetchFromGitHub {
-              owner = "argotorg";
+              owner = "trail-of-forks";
               repo = "hevm";
-              rev = "ad3233044d8f880f5a37b50a7b221ea8537cf095";
-              sha256 = "sha256-H9nyGXl60EsRA7VWfEThNopPM8hyTP/jdTHXwxiZ3lQ=";
+              rev = "7d730e13eecfc2ba49438aa8a2b2169d0f2ed4d4";
+              sha256 = "sha256-5LcJMDVE58wu+F5j87Mue4fm26niRHcLz62ntvd9m2w=";
             }) { secp256k1 = pkgs.secp256k1; })
             (
               [

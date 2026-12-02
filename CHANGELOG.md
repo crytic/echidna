@@ -1,6 +1,6 @@
 ## Unreleased
 
-* Updated hevm to `ad323304` with faster concrete memory and storage operations, fixes for tuple ABI signatures, improved symbolic arithmetic and array support, and lower memory use during path exploration.
+* Updated hevm to `7d730e13` with faster concrete execution of arithmetic, memory and storage operations, corrected tuple ABI signatures, and more memory-efficient symbolic exploration.
 * Verification reports an error instead of a false proof when a method's minimum ABI calldata size exceeds the symbolic buffer limit
 * Function selectors of the compiled contracts are computed once, instead of hashing the signature again for every generated transaction
 

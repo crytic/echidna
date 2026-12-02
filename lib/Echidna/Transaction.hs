@@ -317,8 +317,10 @@ setupTx selectors tx@Tx{call} = fromEVM $ do
     { result = Nothing
     , state = vm.state
                  { gas = tx.gas
-                 , caller = LitAddr (fromIntegral tx.src)
-                 , callvalue = Lit tx.value
+                 , callEnv = vm.state.callEnv
+                     { caller = LitAddr (fromIntegral tx.src)
+                     , callvalue = Lit tx.value
+                     }
                  }
     , block = advanceBlock vm.block tx.delay
     , tx = vm.tx { gasprice = tx.gasprice, origin = LitAddr tx.src, subState = subState vm }
@@ -331,7 +333,7 @@ setupTx selectors tx@Tx{call} = fromEVM $ do
   when isCall $ do
     incrementBalance
     modify' $ execState $ loadContract (LitAddr tx.dst)
-    #state % #calldata .= ConcreteBuf calldata
+    #state % #callEnv % #calldata .= ConcreteBuf calldata
   modify' $ \vm ->
     let intrinsicGas = txGasCost vm.block.schedule isCreate calldata
         burned = min intrinsicGas vm.state.gas
