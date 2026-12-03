@@ -18,7 +18,8 @@ allow-newer-deps:
 - tls-session-manager
 
 ghc-options:
-  hevm: -O2
+  # The hevm CLI runs Template Haskell before its tinykeccak library is installed.
+  hevm: -O2 -fexternal-interpreter
 
 extra-deps:
 - git: https://github.com/trail-of-forks/hevm.git
