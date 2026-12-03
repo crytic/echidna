@@ -190,9 +190,9 @@ exploreMethod method _contract _sources vm defaultSender conf veriOpts solvers r
     vm' = vmReset & execState (loadContract (LitAddr dst))
                   & #tx % #isCreate .~ False
                   -- Foundry tests cannot accept ether, force callvalue to zero
-                  & #state % #callvalue .~ (if isFoundryMode conf.solConf.testMode then Lit 0 else TxValue)
-                  & #state % #caller .~ SymAddr "caller"
-                  & #state % #calldata .~ cd
+                  & #state % #callEnv % #callvalue .~ (if isFoundryMode conf.solConf.testMode then Lit 0 else TxValue)
+                  & #state % #callEnv % #caller .~ SymAddr "caller"
+                  & #state % #callEnv % #calldata .~ cd
 
     vm'' = symbolify vm'
         & #block %~ blockMakeSymbolic

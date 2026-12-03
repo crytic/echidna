@@ -193,9 +193,9 @@ execTxWith executeTx tx = do
   handleErrorsAndConstruction vmResult vmBeforeTx = case (vmResult, tx.call) of
     (Reversion, _) -> do
       tracesBeforeVMReset <- gets (.traces)
-      codeContractBeforeVMReset <- gets (.state.codeContract)
-      calldataBeforeVMReset <- gets (.state.calldata)
-      callvalueBeforeVMReset <- gets (.state.callvalue)
+      codeContractBeforeVMReset <- gets (.state.callEnv.codeContract)
+      calldataBeforeVMReset <- gets (.state.callEnv.calldata)
+      callvalueBeforeVMReset <- gets (.state.callEnv.callvalue)
       burnedGas <- gets (.burned)
       -- If a transaction reverts reset VM to state before the transaction.
       put vmBeforeTx
@@ -206,10 +206,10 @@ execTxWith executeTx tx = do
       -- Otherwise we'd lose all information about the reverted transaction like
       -- contract address, calldata, result and traces.
       #result ?= vmResult
-      #state % #calldata .= calldataBeforeVMReset
-      #state % #callvalue .= callvalueBeforeVMReset
+      #state % #callEnv % #calldata .= calldataBeforeVMReset
+      #state % #callEnv % #callvalue .= callvalueBeforeVMReset
       #traces .= tracesBeforeVMReset
-      #state % #codeContract .= codeContractBeforeVMReset
+      #state % #callEnv % #codeContract .= codeContractBeforeVMReset
       #burned .= burnedGas
     (VMFailure x, _) -> do
       dapp <- asks (.dapp)
@@ -243,7 +243,7 @@ type CoverageContext = (Bool, Maybe (VMut.IOVector CoverageInfo, Int))
 
 -- | Coverage data reused while the executing code is unchanged.
 data CoverageCache = CoverageCache
-  { code    :: ContractCode
+  { cachedCode :: ContractCode
     -- ^ Equal code shares coverage across contract addresses.
   , stackProgram :: Maybe Program
   , opIxMap :: VS.Vector Int
@@ -295,7 +295,7 @@ execTxWithCov tx = do
       loop buffer cache !ctx !vm = case vm.result of
         Nothing -> do
           cache' <- case cache of
-            Just c | c.code == vm.state.code -> pure (c { code = vm.state.code } :: CoverageCache)
+            Just c | c.cachedCode == vm.state.code -> pure c { cachedCode = vm.state.code }
             _ -> lookupCoverage env vm
           let depth = length vm.frames
               mask = if depth < 64 then bit depth else 0
@@ -413,7 +413,7 @@ lookupCoverage env vm = do
       pure $ Just vec
 
   stackProgram <- prepareProgram env.stackPrograms vm.state.code
-  pure CoverageCache { code = vm.state.code
+  pure CoverageCache { cachedCode = vm.state.code
                      , stackProgram
                      , opIxMap = contract.opIxMap
                      , covVec = maybeCovVec

@@ -13,6 +13,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding (encodeUtf8)
 import Data.Word (Word64)
+import Optics.Core (set, traversed, (%))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertFailure, testCase, (@?=))
 
@@ -96,9 +97,8 @@ replayTests = testGroup "Sequence replay"
 
   , testCase "successful and reverted calls clear transient storage" $ do
       (vm, env, call) <- load "assert/revert.sol"
-      let mark c = c { EVM.tStorage = EVM.ConcreteStore (Map.singleton 3 29) } :: EVM.Contract
-          contracts = Map.map mark vm.env.contracts
-          start = vm { EVM.env = vm.env { EVM.contracts = contracts } } :: VM Concrete
+      let markedStorage = EVM.ConcreteStore (Map.singleton 3 29)
+          start = set (#env % #contracts % traversed % #tStorage) markedStorage vm
       forM_ [(call "assert_revert" [AbiUInt 256 1], Stop), (call "assert_unreachable" [], ErrorRevert)] $
         \(tx, expected) -> do
           (result, after) <- runReaderT (execTx start tx) env

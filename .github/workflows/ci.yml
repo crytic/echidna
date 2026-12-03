@@ -103,6 +103,9 @@ jobs:
               echo "- $GHC_MINGW_PATH/x86_64-w64-mingw32/lib";
               echo "- $GHC_MINGW_PATH/lib";
               echo "- $SYSTEM_MINGW_PATH/lib";
+            elif [ "$HOST_OS" = "macOS" ]; then
+              GMP_PREFIX=$(brew --prefix --installed gmp)
+              echo "- $GMP_PREFIX/lib"
             fi;
             echo "- $LIBRARY_PREFIX/lib";
             echo;
@@ -171,7 +174,7 @@ jobs:
             !${{ steps.stack.outputs.stack-root || '~/.stack' }}/pantry/hackage/*.tar
             !${{ steps.stack.outputs.stack-root || '~/.stack' }}/pantry/hackage/*.tar.gz
             !${{ steps.stack.outputs.stack-root || '~/.stack' }}/config.yaml
-          key: ${{ runner.os }}-stack-${{ env.CACHE_VERSION }}-${{ hashFiles('package.yaml', 'stack.yaml') }}
+          key: ${{ runner.os }}-stack-${{ env.CACHE_VERSION }}-${{ hashFiles('package.yaml', 'stack.yaml', 'stack.yaml.lock') }}
 
       - name: Build Libraries
         run: |
