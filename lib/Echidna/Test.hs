@@ -3,7 +3,7 @@
 module Echidna.Test where
 
 import Control.Monad.Catch (MonadThrow)
-import Control.Monad.IO.Class (MonadIO)
+import Control.Monad.IO.Class (MonadIO, liftIO)
 import Control.Monad.Reader.Class (MonadReader, asks)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
@@ -11,13 +11,14 @@ import Data.Maybe (maybeToList)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Prelude hiding (Word)
+import System.Mem.StableName (makeStableName)
 
 import EVM.ABI (AbiValue(..), AbiType(..), encodeAbiValue, decodeAbiValue)
 import EVM.Dapp (DappInfo)
 import EVM.Types hiding (Env)
 
 import Echidna.ABI
-import Echidna.Events (Events, decodeRevert, extractEvents, hasEventNamed)
+import Echidna.Events (Events, decodeRevert, extractEvents, hasEventNamed, prepareEventQuery)
 import Echidna.Exec
 import Echidna.SymExec.Symbolic (forceBuf)
 import Echidna.Types.Config
@@ -195,6 +196,29 @@ checkETest test vm = case test.testType of
                else checkStatefulAssertion vm sel addr
   CallTest _ f -> checkCall vm f
 
+-- | Bind the ABI once for a sequence. Workers reread each test reference
+-- after every call. A replacement callback must use its own implementation,
+-- even when it has the same display name.
+prepareTestChecks
+  :: (MonadIO m, MonadReader Env m, MonadThrow m)
+  => DappInfo -> TestType -> IO (EchidnaTest -> VM Concrete -> m (TestValue, VM Concrete))
+prepareTestChecks dapp =
+  let eventFailure = prepareAssertionEvents dapp
+      checkCurrent test vm = case test.testType of
+        AssertionTest{foundry = False, sel, addr} -> pure $ checkStatefulWith eventFailure vm sel addr
+        _ -> checkETest test vm
+      prepare original@(CallTest _ f) = do
+        key <- makeStableName original
+        let bound = f dapp
+            check test vm = case test.testType of
+              current@CallTest{} -> do
+                actual <- liftIO $ makeStableName current
+                if actual == key then pure (bound vm, vm) else checkETest test vm
+              _ -> checkCurrent test vm
+        pure check
+      prepare _ = pure checkCurrent
+  in prepare
+
 -- | Given a property test, evaluate it and see if it currently passes.
 checkProperty
   :: (MonadIO m, MonadReader Env m, MonadThrow m)
@@ -251,7 +275,20 @@ checkStatefulAssertion
   -> Addr
   -> m (TestValue, VM Concrete)
 checkStatefulAssertion vm sel addr = do
-  dappInfo <- asks (.dapp)
+  dapp <- asks (.dapp)
+  pure $ checkStatefulWith (\v -> hasEventNamed "AssertionFailed" dapp v || hasPanic "1" dapp v) vm sel addr
+
+-- | Keep the two ABI queries outside a worker's transaction loop. The
+-- built-in panic revert remains observable for ABIs without panic events.
+prepareAssertionEvents :: DappInfo -> VM Concrete -> Bool
+prepareAssertionEvents dapp =
+  let asserted = prepareEventQuery "AssertionFailed" dapp
+      panicked = prepareEventQuery "Panic" dapp
+  in \vm -> asserted vm || checkPanicEvent "1"
+       (if panicked vm then extractEvents False dapp vm else maybeToList (decodeRevert False vm))
+
+checkStatefulWith :: (VM Concrete -> Bool) -> VM Concrete -> BS.ByteString -> Addr -> (TestValue, VM Concrete)
+checkStatefulWith eventFailure vm sel addr =
   let
     -- Whether the last transaction called the function under test.
     isCorrectFn = BS.isPrefixOf sel (forceBuf vm.state.calldata)
@@ -266,9 +303,8 @@ checkStatefulAssertion vm sel addr = do
     txtOffset = 4+32+32 -- selector + offset + length
     -- Test always passes if it doesn't target the last executed contract and function.
     -- Otherwise it passes if it doesn't cause an assertion failure.
-    eventFailure = hasEventNamed "AssertionFailed" dappInfo vm || hasPanic "1" dappInfo vm
-    isFailure = isCorrectTarget && (eventFailure || isAssertionFailure)
-  pure (BoolValue (not isFailure), vm)
+    isFailure = isCorrectTarget && (eventFailure vm || isAssertionFailure)
+  in (BoolValue (not isFailure), vm)
 
 checkFoundryAssertion
   :: (MonadReader Env m, MonadThrow m)
@@ -315,8 +351,9 @@ checkCall vm f = do
   pure (f dappInfo vm, vm)
 
 checkAssertionTest :: DappInfo -> VM Concrete -> TestValue
-checkAssertionTest dappInfo vm =
-  BoolValue $ not (hasEventNamed "AssertionFailed" dappInfo vm)
+checkAssertionTest dapp =
+  let emitted = prepareEventQuery "AssertionFailed" dapp
+  in BoolValue . not . emitted
 
 checkSelfDestructedTarget :: Addr -> DappInfo -> VM Concrete -> TestValue
 checkSelfDestructedTarget addr _ vm =

@@ -132,8 +132,8 @@
             ((hspkgs pkgs).callCabal2nix "hevm" (pkgs.fetchFromGitHub {
               owner = "argotorg";
               repo = "hevm";
-              rev = "05ce440e6fcf33fd7389503c1ed35633cbb898ac";
-              sha256 = "sha256-mhMn8bqdBqG0y3DuPJcOhuy6za5CpLP0aCigNdx4AcQ=";
+              rev = "ad3233044d8f880f5a37b50a7b221ea8537cf095";
+              sha256 = "sha256-H9nyGXl60EsRA7VWfEThNopPM8hyTP/jdTHXwxiZ3lQ=";
             }) { secp256k1 = pkgs.secp256k1; })
             (
               [
@@ -147,10 +147,11 @@
               ]
             );
 
-        echidna =
-          pkgs:
+        echidna = pkgs: echidnaWithHevm pkgs (hevm pkgs);
+        echidnaWithHevm =
+          pkgs: engine:
           with pkgs;
-          lib.pipe ((hspkgs pkgs).callCabal2nix "echidna" ./. { hevm = hevm pkgs; }) ([
+          lib.pipe ((hspkgs pkgs).callCabal2nix "echidna" ./. { hevm = engine; }) ([
             # FIXME: figure out solc situation, it conflicts with the one from
             # solc-select that is installed with slither, disable tests in the meantime
             haskell.lib.compose.dontCheck
@@ -234,10 +235,34 @@
 
       in
       {
-        packages.echidna = echidna pkgs;
-        packages.default = echidna pkgs;
-
-        packages.echidna-redistributable = echidnaRedistributable;
+        packages = {
+          echidna = echidna pkgs;
+          default = echidna pkgs;
+          echidna-redistributable = echidnaRedistributable;
+        } // pkgs.lib.optionalAttrs (system == "aarch64-darwin") (
+          let
+            defaultLlvm = pkgs.llvmPackages_20.llvm;
+            withLlvmModule = llvm: file: moduleName: package:
+              pkgs.haskell.lib.overrideCabal package (old: {
+                postPatch = (old.postPatch or "") + ''
+                  substituteInPlace ${file} \
+                    --replace-fail 'module ${moduleName}' $'{-# OPTIONS_GHC -fllvm #-}\nmodule ${moduleName}'
+                '';
+                configureFlags = (old.configureFlags or [ ]) ++ [
+                  "--ghc-option=-pgmlo${llvm}/bin/opt"
+                  "--ghc-option=-pgmlc${llvm}/bin/llc"
+                ];
+              });
+            withLlvmExecutor = llvm: withLlvmModule llvm "lib/Echidna/Exec.hs" "Echidna.Exec";
+          in {
+            echidna-llvm-executor = withLlvmExecutor defaultLlvm (echidna pkgs);
+            echidna-llvm-blocks = pkgs.lib.makeOverridable ({
+              llvm ? defaultLlvm,
+              hevmPackage ? withLlvmModule llvm "src/EVM/Concrete/Blocks.hs"
+                "EVM.Concrete.Blocks" (hevm pkgs),
+            }: withLlvmExecutor llvm (echidnaWithHevm pkgs hevmPackage)) { };
+          }
+        );
 
         devShells = with pkgs; {
           default = (hspkgs pkgs).shellFor {

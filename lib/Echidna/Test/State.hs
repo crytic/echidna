@@ -7,13 +7,14 @@
 module Echidna.Test.State
   ( findFailedTests
   , setAssertionTestState
+  , updateTestRef
   , updateTests
   ) where
 
 import Control.Monad (forM_)
 import Control.Monad.IO.Class (MonadIO, liftIO)
 import Control.Monad.Reader (MonadReader, asks)
-import Data.IORef (readIORef, writeIORef)
+import Data.IORef (IORef, readIORef, writeIORef)
 
 import Echidna.Types.Config (Env(..))
 import Echidna.Types.Test
@@ -27,11 +28,14 @@ updateTests
   -> m ()
 updateTests f = do
   testRefs <- asks (.testRefs)
-  forM_ testRefs $ \testRef -> do
-    test <- liftIO $ readIORef testRef
-    f test >>= \case
-      Just test' -> liftIO $ writeIORef testRef test'
-      Nothing -> pure ()
+  forM_ testRefs (updateTestRef f)
+
+updateTestRef :: MonadIO m => (EchidnaTest -> m (Maybe EchidnaTest)) -> IORef EchidnaTest -> m ()
+updateTestRef f ref = do
+  test <- liftIO $ readIORef ref
+  f test >>= \case
+    Just test' -> liftIO $ writeIORef ref test'
+    Nothing -> pure ()
 
 findFailedTests
   :: (MonadIO m, MonadReader Env m)
