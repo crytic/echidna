@@ -103,6 +103,9 @@ jobs:
               echo "- $GHC_MINGW_PATH/x86_64-w64-mingw32/lib";
               echo "- $GHC_MINGW_PATH/lib";
               echo "- $SYSTEM_MINGW_PATH/lib";
+            elif [ "$HOST_OS" = "macOS" ]; then
+              GMP_PREFIX=$(brew --prefix --installed gmp)
+              echo "- $GMP_PREFIX/lib"
             fi;
             echo "- $LIBRARY_PREFIX/lib";
             echo;
