@@ -108,7 +108,7 @@ exploreSearch :: App m =>
 exploreSearch = exploreSearchWithProgress (const $ pure ())
 
 exploreSearchWithProgress :: App m =>
-  (Driver.Progress -> IO ()) -> SymbolicSearch -> EVM.Types.VM Concrete -> EConfig -> VeriOpts -> SolverGroup -> Fetch.RpcInfo -> Fetch.Session -> m ([TxOrError], PartialsLogs)
+  (Driver.ExplorationEvent -> IO ()) -> SymbolicSearch -> EVM.Types.VM Concrete -> EConfig -> VeriOpts -> SolverGroup -> Fetch.RpcInfo -> Fetch.Session -> m ([TxOrError], PartialsLogs)
 exploreSearchWithProgress progress search vm conf =
   exploreStatefulMethods progress foundry methods tests (searchDepth conf search) vm conf
   where
@@ -124,7 +124,7 @@ exploreSearchWithProgress progress search vm conf =
 -- materialization for both single calls and sequences. Echidna supplies test
 -- semantics and replays returned transactions through its campaign executor.
 exploreStatefulMethods :: App m =>
-  (Driver.Progress -> IO ()) -> Bool -> [Method] -> [TestType] -> Int -> EVM.Types.VM Concrete -> EConfig -> VeriOpts -> SolverGroup -> Fetch.RpcInfo -> Fetch.Session -> m ([TxOrError], PartialsLogs)
+  (Driver.ExplorationEvent -> IO ()) -> Bool -> [Method] -> [TestType] -> Int -> EVM.Types.VM Concrete -> EConfig -> VeriOpts -> SolverGroup -> Fetch.RpcInfo -> Fetch.Session -> m ([TxOrError], PartialsLogs)
 exploreStatefulMethods progress foundry methods tests depth vm conf veriOpts solvers rpcInfo session = do
   exploration <- Driver.newExplorationWithProgress options progress (symbolify vm)
   -- Assertion-only searches check the transitions themselves; the failing

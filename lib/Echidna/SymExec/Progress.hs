@@ -15,10 +15,10 @@ import UnliftIO.Async (withAsync)
 
 import EVM.ABI (callSig)
 import EVM.Invariant (CallProgress(..), Target(..))
-import EVM.Invariant.Driver (Progress(..))
+import EVM.Invariant.Driver (ExplorationEvent(..))
 import EVM.Types (EType(EAddr), Expr(..))
 
-formatProgress :: Int -> Progress -> Text
+formatProgress :: Int -> ExplorationEvent -> Text
 formatProgress bound = \case
   ExploringCall{depth, stateIndex, stateCount, prefix, currentCall} ->
     "tx " <> position depth bound <> statePosition stateIndex stateCount
@@ -56,7 +56,7 @@ data ActiveProgress = ActiveProgress
 -- | Log at most one ordinary update per second, plus depth boundaries and a
 -- heartbeat every five seconds. The reporter is cancelled before returning or
 -- propagating an exception, including campaign timeouts.
-withProgress :: Int -> (String -> IO ()) -> ((Progress -> IO ()) -> IO a) -> IO a
+withProgress :: Int -> (String -> IO ()) -> ((ExplorationEvent -> IO ()) -> IO a) -> IO a
 withProgress bound emit action = do
   started <- getMonotonicTimeNSec
   state <- newMVar (Nothing, 0)
