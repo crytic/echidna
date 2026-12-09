@@ -56,11 +56,11 @@
               # much wider cascade). Everything else it needs (crypton-asn1-*, crypton-pem,
               # hpke, ech-config, time-hourglass) is already at a compatible version, and the
               # rest of the package set rebuilds against these through the fixpoint.
-              tls = hfinal.callHackageDirect {
+              tls = ps.haskell.lib.appendPatch (hfinal.callHackageDirect {
                 pkg = "tls";
                 ver = "2.2.2";
                 sha256 = "sha256-lbroDPZiOa2YH1jqEzxzNgBGcPZDP6WJEeD0odDgNqs=";
-              } { };
+              } { }) ./.github/patches/tls-session-tickets.patch;
               crypton-x509 = hfinal.callHackageDirect {
                 pkg = "crypton-x509";
                 ver = "1.8.0";
@@ -132,8 +132,8 @@
             ((hspkgs pkgs).callCabal2nix "hevm" (pkgs.fetchFromGitHub {
               owner = "argotorg";
               repo = "hevm";
-              rev = "c981d483d2209b0b14d7724ea09affbfc9d1264b";
-              sha256 = "sha256-Ll+SWlNQL2RJ29TBp2kf5W4GTuuH+Qq5nC/CkE0OiS8=";
+              rev = "affa3e63555f7a8a94582afd887b32a88977970f";
+              sha256 = "sha256-8Ebk0OavdL3PGYSmGorbnd3DoL0AYb9RyptQhX20SZA=";
             }) { secp256k1 = pkgs.secp256k1; })
             (
               [
