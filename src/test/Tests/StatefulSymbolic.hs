@@ -83,6 +83,16 @@ statefulSymbolicTests = testGroup "Stateful symbolic execution" $
       _ <- runReaderT (runStateT (execTxWithCov tx) vm') env
       after <- report
       markers after @?= ["*s"]
+  , solidityCase "symbolic coverage resolves a deployed callee with immutables" $ do
+      (vm, env, contract) <- load "echidna_noarg" False
+      result <- solve env contract vm "readMarker"
+      result @?= ([], [])
+      let contracts = Map.elems env.dapp.solcByName
+          sc = env.dapp.sources
+      symbolic <- symbolicSourceLines env sc contracts
+      let report = ppCoveredCode Txt sc contracts mempty symbolic Nothing "" []
+      [T.strip m | line <- T.lines report, [_, m, src] <- [T.splitOn "|" line],
+                   T.strip src == "return marker;"] @?= ["s"]
   , solidityCase "no-argument setter can falsify a property" $ do
       (vm, env, contract) <- load "echidna_noarg" False
       (sequences, partials) <- solve env contract vm "enable"

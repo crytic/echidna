@@ -4,6 +4,7 @@ module Echidna.SymExec.Exploration where
 
 import Control.Concurrent (ThreadId)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar)
+import Control.Monad (forM_, void)
 import Control.Monad.Catch (MonadThrow(..))
 import Control.Monad.IO.Class (MonadIO)
 import Control.Monad.Reader (MonadReader, ask, asks, runReaderT, liftIO)
@@ -15,13 +16,15 @@ import Data.Text (unpack, Text)
 import UnliftIO.Async (asyncThreadId, wait, withAsync)
 
 import EVM.Effects (defaultEnv, defaultConfig, Config(..), Env(..))
+import EVM.Expr (maybeLitWordSimp)
 import EVM.Fetch (RpcInfo(..))
 import EVM.Solidity (SolcContract(..), Method(..))
 import EVM.Solvers (withSolvers)
 import EVM.SymExec (IterConfig(..), LoopHeuristic (..), VeriOpts(..))
 import EVM.Types (VMType(..))
-import qualified EVM.Types (VM(..))
+import qualified EVM.Types (VM(..), Env(contracts), Contract(codehash))
 
+import Echidna.SourceMapping (lookupCodehash)
 import Echidna.SymExec.Calldata (symbolicBufSize)
 import Echidna.SymExec.Common (rpcFetcher, symExecAbstractArith, TxOrError(..), PartialsLogs)
 import Echidna.SymExec.Invariant (SymbolicSearch, exploreSearchWithProgress, searchDepth, searchName, selectedMethod, selectedTarget)
@@ -115,6 +118,12 @@ runSearch mode search vm = do
   let iterConfig = IterConfig { maxIter = maxIters, maxConcreteIter = maxIters, askSmtIters = askSmtIters, loopHeuristic = StackBased}
   let hevmConfig = defaultConfig { EVM.Effects.symbolicCoverage = env.symbolicCoverage, maxWidth = 5, maxDepth = maxExplore, maxBufSize = symbolicBufSize, maxDynSize = 128, promiseNoReent = False, onlyDeployed = True, debug = isNonInteractive, dumpExprs = mode == Verify, dumpQueries = False, abstractArith = symExecAbstractArith }
   let veriOpts = VeriOpts {iterConf = iterConfig, rpcInfo = rpcInfo}
+  -- A callee deployed by setUp may only ever run symbolically. Resolve its
+  -- deployed hash (which includes immutable values) before discarding the VM.
+  liftIO $ forM_ env.symbolicCoverage $ \_ ->
+    forM_ vm.env.contracts $ \contract ->
+      forM_ (maybeLitWordSimp contract.codehash) $ \hash ->
+        void $ lookupCodehash env.codehashMap hash contract env.dapp
   let runtimeEnv = defaultEnv { config = hevmConfig }
   session <- asks (.fetchSession)
   let action = if mode == Verify then "Checking " else "Exploring "
