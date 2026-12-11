@@ -508,6 +508,23 @@ header {
     background: rgba(var(--danger-rgb), 0.1);
 }
 
+tr:has(.row-line-number abbr) {
+    background: #dbeafe;
+}
+
+.row-line-covered:has(.row-line-number abbr) {
+    background: rgba(var(--success-rgb), 0.1);
+}
+
+tr:has(.row-line-number abbr) .row-source {
+    box-shadow: inset 4px 0 #2563eb;
+}
+
+tr:has(.row-line-number abbr) abbr, .symbolic-badge {
+    color: #1e40af;
+    background: #dbeafe;
+}
+
 /* Footer */
 footer {
     background: var(--surface);

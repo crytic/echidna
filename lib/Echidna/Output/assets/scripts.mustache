@@ -1,9 +1,52 @@
 // Initialize the application when DOM is loaded
 document.addEventListener('DOMContentLoaded', () => {
+    showSymbolicStats();
     initSourceFileExpansion();
     initializeFileTree();
     initResizer();
 });
+
+// Use the source-map markers already rendered into the report. Count only
+// executable lines, matching the denominator used for concrete coverage.
+function showSymbolicStats() {
+    const markers = document.querySelectorAll('.row-line-number abbr');
+    if (!markers.length) return;
+
+    const counts = new Map();
+    for (const marker of markers) {
+        const row = marker.closest('tr');
+        const file = row.closest('.source-file');
+        if (row.matches('.row-line-covered, .row-line-uncovered')) {
+            counts.set(file, (counts.get(file) || 0) + 1);
+        }
+    }
+
+    let totalHits = 0;
+    let totalActive = 0;
+    for (const file of document.querySelectorAll('.source-file')) {
+        const active = Number(file.dataset.linesActive);
+        const hits = counts.get(file) || 0;
+        totalHits += hits;
+        totalActive += active;
+        if (hits) {
+            const badge = document.createElement('span');
+            badge.className = 'coverage-badge symbolic-badge';
+            badge.textContent = symbolicSummary(hits, active);
+            file.querySelector('.file-name').before(badge);
+        }
+    }
+
+    const summary = document.createElement('span');
+    summary.className = 'stat-badge symbolic-badge';
+    summary.textContent = symbolicSummary(totalHits, totalActive);
+    summary.title = 'Blue rows were explored symbolically. Green rows with a blue stripe were also executed concretely.';
+    document.querySelector('.stats-container .stat-badge').after(summary);
+}
+
+function symbolicSummary(hits, active) {
+    const percentage = active ? (100 * hits / active).toFixed(1) : '0.0';
+    return `Symbolic: ${hits}/${active} (${percentage}%)`;
+}
 
 // Initialize source file expansion behavior
 function initSourceFileExpansion() {

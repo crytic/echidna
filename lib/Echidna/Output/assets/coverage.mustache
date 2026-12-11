@@ -51,7 +51,7 @@
                         <div class="stat-value">{{totalLines}}</div>
                     </div>
                     <div class="stat-card">
-                        <div class="stat-title">Coverage</div>
+                        <div class="stat-title">Concrete coverage</div>
                         <div class="stat-value">{{coveragePercentage}}%</div>
                         <div class="progress-container">
                             <div class="progress-bar" style="width: {{coveragePercentage}}%; background-color: {{coverageColor}}"></div>
@@ -78,7 +78,7 @@
                 <div class="source-file" id="{{fileId}}" data-file-path="{{filePath}}" data-lines-active="{{activeLines}}" data-lines-covered="{{coveredLines}}">
                     <div class="source-file-header">
                         <div class="file-info">
-                            <span class="coverage-badge" style="background-color: {{coverageColorAlpha}}; color: {{coverageColor}}">
+                            <span class="coverage-badge" title="Concrete coverage" style="background-color: {{coverageColorAlpha}}; color: {{coverageColor}}">
                                 {{coveragePercentage}}%
                             </span>
                             <span class="file-name">{{filePath}}</span>
@@ -89,7 +89,7 @@
                     </div>
                     <div class="source-file-content">
                         <div class="source-file-stats">
-                            <span>Lines covered: <strong>{{coveredLines}} / {{activeLines}}</strong> ({{coveragePercentage}}%)</span>
+                            <span>Concrete coverage: <strong>{{coveredLines}} / {{activeLines}}</strong> ({{coveragePercentage}}%)</span>
                         </div>
                         <div class="code-container">
                             <table class="code-coverage-table">
