@@ -22,7 +22,7 @@ ghc-options:
 
 extra-deps:
 - git: https://github.com/argotorg/hevm.git
-  commit: f53124322a4969f509e41d4e99657b91a2cd1a05
+  commit: 29df2d376cd7e32f4356559d7b5823cfd0484428
 
 # Bump tls to >= 2.2.2 for the fix in https://github.com/haskell-tls/hs-tls/pull/515.
 # tls 2.2.2 needs the crypton-x509 1.8 line, which migrated from asn1-*/pem/hourglass to

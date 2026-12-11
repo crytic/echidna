@@ -5,15 +5,15 @@
 
 packages:
 - completed:
-    commit: f53124322a4969f509e41d4e99657b91a2cd1a05
+    commit: 29df2d376cd7e32f4356559d7b5823cfd0484428
     git: https://github.com/argotorg/hevm.git
     name: hevm
     pantry-tree:
-      sha256: 09a8de08cb70cc198d0ae5e66577fdeae386cc192ca4c51f2c4b7f351d97508d
-      size: 28519
+      sha256: 756a9661086a973341294a4cf71a2e0031d39e3272d403de3c5587ee7ae2eeac
+      size: 28603
     version: 0.58.0
   original:
-    commit: f53124322a4969f509e41d4e99657b91a2cd1a05
+    commit: 29df2d376cd7e32f4356559d7b5823cfd0484428
     git: https://github.com/argotorg/hevm.git
 - completed:
     hackage: tls-2.2.2@sha256:a38bacdc318549cc4e9d672e55b0f2dbf9798908d8aa2ffe7820b6d86857aa56,7601
