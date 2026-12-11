@@ -113,7 +113,7 @@ runSearch mode search vm = do
   resultChan <- liftIO newEmptyMVar
   let isNonInteractive = conf.uiConf.operationMode == NonInteractive Text
   let iterConfig = IterConfig { maxIter = maxIters, maxConcreteIter = maxIters, askSmtIters = askSmtIters, loopHeuristic = StackBased}
-  let hevmConfig = defaultConfig { maxWidth = 5, maxDepth = maxExplore, maxBufSize = symbolicBufSize, maxDynSize = 128, promiseNoReent = False, onlyDeployed = True, debug = isNonInteractive, dumpExprs = mode == Verify, dumpQueries = False, abstractArith = symExecAbstractArith }
+  let hevmConfig = defaultConfig { EVM.Effects.symbolicCoverage = env.symbolicCoverage, maxWidth = 5, maxDepth = maxExplore, maxBufSize = symbolicBufSize, maxDynSize = 128, promiseNoReent = False, onlyDeployed = True, debug = isNonInteractive, dumpExprs = mode == Verify, dumpQueries = False, abstractArith = symExecAbstractArith }
   let veriOpts = VeriOpts {iterConf = iterConfig, rpcInfo = rpcInfo}
   let runtimeEnv = defaultEnv { config = hevmConfig }
   session <- asks (.fetchSession)

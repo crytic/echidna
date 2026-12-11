@@ -95,7 +95,7 @@
                             <table class="code-coverage-table">
                                 {{#lines}}
                                 <tr{{#rowClass}} class="{{rowClass}}"{{/rowClass}}>
-                                    <td class="row-line-number">{{lineNumber}}</td>
+                                    <td class="row-line-number">{{lineNumber}}{{#symbolic}} <abbr title="Explored by symbolic execution">s</abbr>{{/symbolic}}</td>
                                     <td class="row-source"><pre>{{sourceCode}}</pre></td>
                                 </tr>
                                 {{/lines}}
