@@ -4,11 +4,11 @@
   hostHaskellPackages,
 }:
 
-# Use a patched build-time interpreter for the x86_64 musl release. See
+# Use a patched build-time interpreter for the Linux musl releases. See
 # iserv-symbols.c for the upstream source, crash diagnosis, and replacement's
 # purpose. Override only this package's interpreter, leaving dependencies cached.
 package:
-if pkgs.stdenv.hostPlatform.system != "x86_64-linux" then
+if !pkgs.stdenv.hostPlatform.isLinux then
   package
 else
   let
@@ -16,9 +16,9 @@ else
       enableLibraryProfiling = false;
       enableExecutableProfiling = false;
       # This path is inside iserv-proxy's unpacked source. Its Cabal file already
-      # includes it in the x86_64 Linux interpreter's c-sources.
+      # selects its musl symbol table by CPU architecture.
       postPatch = (old.postPatch or "") + ''
-        cp ${./iserv-symbols.c} cbits/symbols.x86_64-musl.c
+        cp ${./iserv-symbols.c} cbits/symbols.${pkgs.stdenv.hostPlatform.parsed.cpu.name}-musl.c
       '';
     });
     wrapper = pkgs.writeShellScript "echidna-static-iserv" ''

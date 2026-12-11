@@ -15,6 +15,7 @@ import Data.ByteString (ByteString)
 import Data.DoubleWord (Word256, Word128, Int256, Int128, Word160)
 import Data.Hashable (Hashable(..))
 import Data.Map.Strict (Map)
+import Data.Maybe (isNothing)
 import Data.Text (Text)
 import Data.Vector (Vector, toList)
 import Data.Word (Word64)
@@ -234,14 +235,14 @@ hasReverted vm = let r = vm.result in
     _                    -> True
 
 isUselessNoCall :: Tx -> Bool
-isUselessNoCall tx = tx.call == NoCall && tx.delay == (0, 0) && tx.cheatcodeInputs == Nothing
+isUselessNoCall tx = tx.call == NoCall && tx.delay == (0, 0) && isNothing tx.cheatcodeInputs
 
 catNoCalls :: [Tx] -> [Tx]
 catNoCalls [] = []
 catNoCalls [tx] = [tx]
 catNoCalls (tx1:tx2:xs) =
     case (tx1.call, tx2.call) of
-      (NoCall, NoCall) | tx2.cheatcodeInputs == Nothing -> catNoCalls (nc:xs)
+      (NoCall, NoCall) | isNothing tx2.cheatcodeInputs -> catNoCalls (nc:xs)
       _                -> tx1 : catNoCalls (tx2:xs)
   where nc = tx1 { delay = (fst tx1.delay + fst tx2.delay, snd tx1.delay + snd tx2.delay) }
 
