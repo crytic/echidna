@@ -20,6 +20,7 @@ import Data.Functor ((<&>))
 import Data.Map qualified as Map
 import Data.Set qualified as Set
 import Data.Text qualified as T
+import Text.Read (readMaybe)
 
 import EVM (symbolify)
 import EVM.ABI (Sig(..), selector)
@@ -32,7 +33,7 @@ import EVM.Invariant.Driver qualified as Driver
 import EVM.Solidity (Method(..), Mutability(..), SolcContract(..))
 import EVM.Solvers (SolverGroup)
 import EVM.SymExec (Postcondition, VeriOpts(..))
-import EVM.Types (Expr(..), Prop(..), VMResult(..), VMType(..), EType(End))
+import EVM.Types (Expr(..), Prop(..), SMTCex(..), VMResult(..), VMType(..), EType(End))
 import EVM.Types qualified (FrameState(..), VM(..))
 
 import Echidna.ABI (encodeSigWithName)
@@ -44,7 +45,7 @@ import Echidna.Types.Campaign (CampaignConf(..))
 import Echidna.Types.Config (EConfig(..))
 import Echidna.Types.Solidity (Filter(..), SolConf(..))
 import Echidna.Types.Test (EchidnaTest(..), TestConf(..), TestType(..), isOpen)
-import Echidna.Types.Tx (Tx(..), TxCall(NoCall), TxConf(..), basicTx)
+import Echidna.Types.Tx (CheatcodeInputs(..), Tx(..), TxCall(NoCall), TxConf(..), basicTx)
 import Echidna.Types.Tx qualified as Tx
 
 -- A stateful search shares one hevm frontier across all targets and checks.
@@ -170,11 +171,23 @@ exploreStatefulMethods progress foundry methods tests depth vm conf veriOpts sol
     partials leaves = [formatPartialDetailed Nothing Map.empty p | Partial _ _ p <- leaves]
     replay model sequenceCalls = Driver.concretizeCalls vm.block model sequenceCalls <&> \case
       Left err -> SMTErrorFromResult err
-      Right concrete -> TxFromResult $ map (\case
-        call@Driver.ConcreteNoCall{} -> Tx NoCall 0 0 0 0 0 call.delay
+      Right concrete -> TxFromResult $ withInputs model $ map (\case
+        call@Driver.ConcreteNoCall{} -> Tx NoCall 0 0 0 0 0 call.delay Nothing
         call@Driver.ConcreteCall{} ->
           let Sig name _ = call.sig
           in (basicTx name call.arguments call.caller call.target conf.txConf.txGas call.delay) { Tx.value = call.value }) concrete
+
+    withInputs :: SMTCex -> [Tx] -> [Tx]
+    withInputs model (first:rest)
+      | not (Map.null slots && Map.null wordsByIndex) =
+          first { cheatcodeInputs = Just (CheatcodeInputs slots wordsByIndex) } : rest
+      where
+        slots = Map.fromList [(addr, values) | (LitAddr addr, values) <- Map.toList model.store]
+        wordsByIndex = Map.fromList
+          [(i, v) | (Var name, v) <- Map.toList model.vars
+                  , Just suffix <- [T.stripPrefix "randomUint-" name]
+                  , Just i <- [readMaybe (T.unpack suffix)]]
+    withInputs _ txs = txs
 
 statefulCall :: EConfig -> TestType -> Driver.Check
 statefulCall conf test = case test of

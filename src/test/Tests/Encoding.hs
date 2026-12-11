@@ -27,7 +27,7 @@ instance Arbitrary TxCall where
     return $ SolCall (pack s, cs)
 
 instance Arbitrary Tx where
-  arbitrary = Tx <$> a <*> a <*> a <*> a <*> a <*> a <*> a
+  arbitrary = Tx <$> a <*> a <*> a <*> a <*> a <*> a <*> a <*> pure Nothing
     where a :: Arbitrary a => Gen a
           a = arbitrary
 

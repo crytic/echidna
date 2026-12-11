@@ -558,7 +558,8 @@ concreteTxs env prototypes
   -- there is no way to spell an address in the sequence syntax to fix that
   -- with, and the ABI check above has already accepted it.
   toTx (fname, args) = Tx
-    { call = SolCall (fname, catMaybes args)
+    { cheatcodeInputs = Nothing
+    , call = SolCall (fname, catMaybes args)
     , src = fromMaybe 0 (Set.lookupMin env.cfg.solConf.sender)
     , dst = env.cfg.solConf.contractAddr
     , gas = maxGasPerBlock

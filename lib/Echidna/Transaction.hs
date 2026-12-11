@@ -161,7 +161,8 @@ toTx world dstAddr solCall = do
   value <- genValue txConf.maxValue genDict.dictValues world.payableSigs solCall
   ts <- (,) <$> genDelay txConf.maxTimeDelay genDict.dictValues
             <*> genDelay txConf.maxBlockDelay genDict.dictValues
-  pure $ Tx { call = SolCall solCall
+  pure $ Tx { cheatcodeInputs = Nothing
+            , call = SolCall solCall
             , src = sender
             , dst = dstAddr
             , gas = txConf.txGas
@@ -258,7 +259,7 @@ canShrinkTx Tx { call, gasprice = 0, value = 0, delay = (0, 0) } =
 canShrinkTx _ = True
 
 removeCallTx :: Tx -> Tx
-removeCallTx t = Tx NoCall t.src t.dst 0 0 0 t.delay
+removeCallTx t = t { call = NoCall, gas = 0, gasprice = 0, value = 0 }
 
 -- | Given a 'Transaction', generate a random \"smaller\" 'Transaction', preserving origin,
 -- destination, value, and call signature.

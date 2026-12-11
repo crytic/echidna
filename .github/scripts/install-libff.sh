@@ -63,7 +63,7 @@ if [ "$HOST_OS" = "Windows" ]; then
   sed -i '/INCLUDE_DIRECTORIES.*OPENSSL_INCLUDE_DIR/d' CMakeLists.txt
 
   # Apply windows-specific libff patch carried by hevm
-  curl -fsSL https://raw.githubusercontent.com/argotorg/hevm/affa3e63555f7a8a94582afd887b32a88977970f/.github/scripts/libff.patch | patch -p1
+  curl -fsSL https://raw.githubusercontent.com/argotorg/hevm/63160cfc513f4f2b55a91f5e91617a541a455ea4/.github/scripts/libff.patch | patch -p1
 fi
 
 mkdir -p build

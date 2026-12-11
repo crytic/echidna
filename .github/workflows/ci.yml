@@ -78,6 +78,9 @@ jobs:
           if [ "$HOST_OS" = "Windows" ]; then
             LIBRARY_PREFIX="$(cygpath -m "$LIBRARY_PREFIX")"
             SYSTEM_MINGW_PATH="$(cygpath -m "$MSYS2_LOCATION/$MSYSTEM")"
+            # Select the static GMP archive before the MSYS2 DLL import library.
+            mkdir -p "$RUNNER_TEMP/echidna-gmp"
+            cp "$SYSTEM_MINGW_PATH/lib/libgmp.a" "$RUNNER_TEMP/echidna-gmp/"
           fi
           # This relative path works only if GHC was installed using chocolatey, but not when it was installed with ghcup
           GHC_MINGW_PATH="${{ (runner.os == 'Windows' && '$(cygpath -m "$GHC_BIN_PATH/../mingw")') || '' }}"
@@ -100,6 +103,7 @@ jobs:
             echo;
             echo "extra-lib-dirs:";
             if [ ! "$GHC_MINGW_PATH" = "" ]; then
+              echo "- $(cygpath -m "$RUNNER_TEMP/echidna-gmp")";
               echo "- $GHC_MINGW_PATH/x86_64-w64-mingw32/lib";
               echo "- $GHC_MINGW_PATH/lib";
               echo "- $SYSTEM_MINGW_PATH/lib";

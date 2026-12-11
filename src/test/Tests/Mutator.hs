@@ -95,7 +95,7 @@ fresh = mkTx "fresh" []
 
 mkTx :: Text -> [AbiValue] -> Tx
 mkTx name args =
-  Tx { call = SolCall (name, args), src = 0, dst = 0, gas = 0, gasprice = 0, value = 0, delay = (0, 0) }
+  Tx { cheatcodeInputs = Nothing, call = SolCall (name, args), src = 0, dst = 0, gas = 0, gasprice = 0, value = 0, delay = (0, 0) }
 
 fnName :: Tx -> Maybe Text
 fnName tx = case tx.call of
