@@ -13,6 +13,7 @@ import Data.Map qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Set qualified as Set
 import Data.Text (Text)
+import Data.Text qualified as T
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertFailure, testCase, (@?=))
 
@@ -25,8 +26,10 @@ import EVM.Types (VM, VMType(Concrete))
 import Common (loadSolTests, testConfig, solcV, withSolcVersion)
 import Echidna.ABI (GenDict(..), emptyDict)
 import Echidna.Agent (runAgent, runAgentWithReady)
-import Echidna.Exec (execTx)
+import Echidna.Exec (execTx, execTxWithCov)
 import Echidna.Output.JSON (encodeCampaign)
+import Echidna.Output.Source (symbolicSourceLines, ppCoveredCode)
+import Echidna.Types.Coverage (CoverageFileType(..), mergeCoverageMaps)
 import Echidna.Solidity (chooseContract, compileContracts)
 import Echidna.SymExec.Common (extractErrors, extractTxs)
 import Echidna.SymExec.Exploration (SearchMode(Explore), runSearch)
@@ -62,6 +65,34 @@ statefulSymbolicTests = testGroup "Stateful symbolic execution" $
       (sequences, partials) <- solve env contract vm' "set"
       partials @?= []
       sequences @?= []
+  , solidityCase "symbolic and concrete coverage share the text report" $ do
+      (vm, env, contract) <- load "echidna_context" False
+      vm' <- prepare env vm
+      (sequences, partials) <- solve env contract vm' "set"
+      (sequences, partials) @?= ([], [])
+      let sc = env.dapp.sources
+          report = do
+            symbolic <- symbolicSourceLines env sc [contract]
+            concrete <- mergeCoverageMaps env.dapp env.coverageRefInit env.coverageRefRuntime
+            pure $ ppCoveredCode Txt sc [contract] concrete symbolic Nothing "" []
+          markers text = [T.strip m | line <- T.lines text,
+                          [_, m, src] <- [T.splitOn "|" line], T.strip src == "x = value;"]
+      before <- report
+      markers before @?= ["s"]
+      let tx = (prepareTx env) { call = SolCall ("set", [AbiUInt 256 5]) }
+      _ <- runReaderT (runStateT (execTxWithCov tx) vm') env
+      after <- report
+      markers after @?= ["*s"]
+  , solidityCase "symbolic coverage resolves a deployed callee with immutables" $ do
+      (vm, env, contract) <- load "echidna_noarg" False
+      result <- solve env contract vm "readMarker"
+      result @?= ([], [])
+      let contracts = Map.elems env.dapp.solcByName
+          sc = env.dapp.sources
+      symbolic <- symbolicSourceLines env sc contracts
+      let report = ppCoveredCode Txt sc contracts mempty symbolic Nothing "" []
+      [T.strip m | line <- T.lines report, [_, m, src] <- [T.splitOn "|" line],
+                   T.strip src == "return marker;"] @?= ["s"]
   , solidityCase "no-argument setter can falsify a property" $ do
       (vm, env, contract) <- load "echidna_noarg" False
       (sequences, partials) <- solve env contract vm "enable"

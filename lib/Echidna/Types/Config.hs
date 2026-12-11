@@ -9,6 +9,7 @@ import Data.Word (Word64)
 import UnliftIO.STM (TChan)
 
 import EVM.Dapp (DappInfo)
+import EVM.Effects (SymbolicCoverage)
 import EVM.Fetch qualified as Fetch
 import EVM.Types (Addr, W256)
 
@@ -90,6 +91,7 @@ data Env = Env
   , testRefs :: [IORef EchidnaTest]
   , coverageRefInit :: IORef CoverageMap
   , coverageRefRuntime :: IORef CoverageMap
+  , symbolicCoverage :: Maybe SymbolicCoverage
   , corpusRef :: IORef Corpus
 
   , slitherInfo :: Maybe SlitherInfo
