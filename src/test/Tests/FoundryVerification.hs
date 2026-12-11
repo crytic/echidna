@@ -121,7 +121,7 @@ foundryVerificationTests = testCaseSteps "Foundry harnesses retain their semanti
     check <- assertion "test_model" checks
     didFail check @?= True
     assertBool "storage delta reported" $ any (T.isInfixOf "slot 0x0 = 42" . T.pack) messages
-    assertBool "unchanged storage omitted" $ all (not . T.isInfixOf "slot 0x1 =" . T.pack) messages
+    assertBool "unchanged storage omitted" $ not (any (T.isInfixOf "slot 0x1 =" . T.pack) messages)
     let orderedDraws msg = case T.breakOn "randomUint-2 = 17" (T.pack msg) of
           (_, rest) -> "randomUint-10 = 19" `T.isInfixOf` rest
     assertBool "random draws reported in call order" $ any orderedDraws messages
