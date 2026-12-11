@@ -35,7 +35,8 @@ import Text.Printf (printf)
 
 import EVM.Dapp (srcMapCodePos, DappInfo(..))
 import EVM.Effects (CoveragePhase(..), readSymbolicCoverage)
-import EVM.Types (Expr(Lit), keccak')
+import EVM.Expr (maybeLitWordSimp)
+import EVM.Types (keccak')
 import EVM.Solidity (SourceCache(..), SrcMap, SolcContract(..))
 
 import Echidna.SourceAnalysis.Slither (AssertLocation(..), assertLocationList, SlitherInfo(..))
@@ -81,7 +82,8 @@ symbolicSourceLines env sc contracts = case env.symbolicCoverage of
             CreationCoverage -> artifact.creationSrcmap
     pure $ Map.fromListWith S.union
       [(file, S.singleton line)
-      | ((phase, Lit hash), indices) <- Map.toList hits
+      | ((phase, codeHash), indices) <- Map.toList hits
+      , Just hash <- [maybeLitWordSimp codeHash]
       , Just sourceMap <- [lookupSource phase hash]
       , i <- IntSet.toList indices
       , Just (file, line) <- [Seq.lookup i sourceMap >>= srcMapCodePos sc]]
