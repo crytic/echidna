@@ -19,7 +19,7 @@ COPY . /echidna/
 WORKDIR /echidna
 RUN .github/scripts/install-libsecp256k1.sh
 RUN .github/scripts/install-libff.sh
-RUN stack setup && stack install --flag echidna:static --extra-include-dirs=/usr/local/include --extra-lib-dirs=/usr/local/lib
+RUN .github/scripts/configure-stack-musl.sh && stack setup && stack install --flag echidna:static --extra-include-dirs=/usr/local/include --extra-lib-dirs=/usr/local/lib
 
 
 FROM ubuntu:noble AS builder-python3
