@@ -9,12 +9,11 @@ document.addEventListener('DOMContentLoaded', () => {
 // Use the source-map markers already rendered into the report. Count only
 // executable lines, matching the denominator used for concrete coverage.
 function showSymbolicStats() {
-    const markers = document.querySelectorAll('.row-line-number abbr');
-    if (!markers.length) return;
+    const rows = document.querySelectorAll('tr[data-symbolic]');
+    if (!rows.length) return;
 
     const counts = new Map();
-    for (const marker of markers) {
-        const row = marker.closest('tr');
+    for (const row of rows) {
         const file = row.closest('.source-file');
         if (row.matches('.row-line-covered, .row-line-uncovered')) {
             counts.set(file, (counts.get(file) || 0) + 1);

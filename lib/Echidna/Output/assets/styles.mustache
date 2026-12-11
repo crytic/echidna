@@ -508,19 +508,19 @@ header {
     background: rgba(var(--danger-rgb), 0.1);
 }
 
-tr:has(.row-line-number abbr) {
+tr[data-symbolic] {
     background: #dbeafe;
 }
 
-.row-line-covered:has(.row-line-number abbr) {
+.row-line-covered[data-symbolic] {
     background: rgba(var(--success-rgb), 0.1);
 }
 
-tr:has(.row-line-number abbr) .row-source {
+tr[data-symbolic] .row-source {
     box-shadow: inset 4px 0 #2563eb;
 }
 
-tr:has(.row-line-number abbr) abbr, .symbolic-badge {
+.symbolic-badge {
     color: #1e40af;
     background: #dbeafe;
 }

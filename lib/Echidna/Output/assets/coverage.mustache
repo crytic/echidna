@@ -94,8 +94,8 @@
                         <div class="code-container">
                             <table class="code-coverage-table">
                                 {{#lines}}
-                                <tr{{#rowClass}} class="{{rowClass}}"{{/rowClass}}>
-                                    <td class="row-line-number">{{lineNumber}}{{#symbolic}} <abbr title="Explored by symbolic execution">s</abbr>{{/symbolic}}</td>
+                                <tr{{#symbolic}} data-symbolic title="Explored by symbolic execution"{{/symbolic}}{{#rowClass}} class="{{rowClass}}"{{/rowClass}}>
+                                    <td class="row-line-number">{{lineNumber}}</td>
                                     <td class="row-source"><pre>{{sourceCode}}</pre></td>
                                 </tr>
                                 {{/lines}}

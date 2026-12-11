@@ -176,7 +176,7 @@ Our tool signals each execution trace in the corpus with the following "line mar
 * `o` if an execution ended with an out-of-gas error
 * `e` if an execution ended with any other error (zero division, assertion failure, etc)
 
-Symbolic execution adds `s` to the same text and HTML reports. In text reports, `*s` means both engines reached the line. Symbolic exploration includes speculative paths. In HTML, blue rows show symbolic coverage. Green rows with a blue stripe were reached by both engines. The report lists symbolic and concrete coverage separately. LCOV hit counts describe concrete execution.
+Symbolic execution adds `s` to the text coverage report. In text reports, `*s` means both engines reached the line. Symbolic exploration includes speculative paths. In HTML, blue rows show symbolic coverage. Green rows with a blue stripe were reached by both engines. The report lists symbolic and concrete coverage separately. LCOV hit counts describe concrete execution.
 
 ### Support for smart contract build systems
 
