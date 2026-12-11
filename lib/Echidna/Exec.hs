@@ -47,7 +47,7 @@ import Echidna.Types.Campaign (CampaignConf(..))
 import Echidna.Types.Config (Env(..), EConfig(..), UIConf(..), OperationMode(..), OutputFormat(Text))
 import Echidna.Types.Coverage (CoverageInfo)
 import Echidna.Types.Solidity (SolConf(..))
-import Echidna.Types.Tx (TxCall(..), Tx(call, dst, delay), TxResult(..), initialTimestamp, initialBlockNumber, getResult)
+import Echidna.Types.Tx (TxCall(..), CheatcodeInputs(..), Tx(call, dst, delay, cheatcodeInputs), TxResult(..), initialTimestamp, initialBlockNumber, getResult)
 import Echidna.Utility (getTimestamp, timePrefix)
 
 -- | Broad categories of execution failures: reversions, illegal operations, and ???.
@@ -93,6 +93,9 @@ execTxWith
   -> Tx
   -> m (VMResult Concrete)
 execTxWith executeTx tx = do
+  forM_ tx.cheatcodeInputs $ \inputs -> do
+    #config % #arbitraryStorage .= inputs.storageSlots
+    #config % #randomValues .= Map.mapKeys (Var . ("randomUint-" <>) . T.pack . show) inputs.randomWords
   vm <- get
   if hasSelfdestructed vm tx.dst then
     pure $ VMFailure (Revert (ConcreteBuf ""))

@@ -2,6 +2,8 @@ module Tests.FoundryVerification (foundryVerificationTests) where
 
 import Control.Concurrent.STM (atomically, dupTChan, tryReadTChan)
 import Control.Monad (forM_)
+import Control.Monad.Reader (runReaderT)
+import Data.Aeson (eitherDecode, encode)
 import Data.IORef (newIORef, readIORef)
 import Data.List (find, isPrefixOf)
 import Data.List.NonEmpty (NonEmpty(..))
@@ -12,11 +14,13 @@ import Test.Tasty.HUnit (assertBool, assertFailure, testCaseSteps, (@?=))
 
 import EVM.ABI (AbiValue(..))
 import EVM.Solvers (Solver(Bitwuzla))
+import EVM.Types (VMResult(..))
 
 import Common (loadSolTests, solcV, testConfig, withSolcVersion)
 import Echidna.ABI (emptyDict)
 import Echidna.Agent (runAgent)
 import Echidna.Config (adjustForVerificationMode)
+import Echidna.Exec (execTx)
 import Echidna.Solidity (compileContracts)
 import Echidna.Types.Agent (Agent(..))
 import Echidna.Types.Campaign (CampaignConf(..), initialWorkerState)
@@ -41,7 +45,7 @@ foundryVerificationTests = testCaseSteps "Foundry harnesses retain their semanti
         assertion name tests = maybe (assertFailure $ "missing test " <> T.unpack name) pure $
           find (\t -> case t.testType of AssertionTest{sig = (n, _)} -> n == name; _ -> False) tests
     build <- compileContracts cfg.solConf ("symbolic/foundry-verification.sol" :| [])
-    let run contract configured partial = do
+    let runWithMessages contract configured partial = do
           (vm, env, _) <- loadSolTests configured build (Just contract)
           events <- atomically $ dupTChan env.eventQueue
           stateRef <- newIORef initialWorkerState
@@ -64,7 +68,8 @@ foundryVerificationTests = testCaseSteps "Foundry harnesses retain their semanti
             assertBool "incomplete search is reported" (any ("Partial path" `isPrefixOf`) errors)
             any isVerified tests @?= False
           else errors @?= []
-          pure tests
+          pure (tests, [msg | (_, WorkerEvent _ _ (SymExecLog msg)) <- messages])
+        run contract configured partial = fst <$> runWithMessages contract configured partial
     forM_ [1, 2, 3] $ \depth -> do
       step $ "mixed actions followed by an invariant, bound " <> show depth
       tests <- run "FoundryBoundedVerification" (config depth []) False
@@ -108,6 +113,27 @@ foundryVerificationTests = testCaseSteps "Foundry harnesses retain their semanti
     step "native contracts still ignore ordinary reverts"
     native <- run "NativeRevertVerification" (config 1 []) False
     assertion "test_revert" native >>= \test -> test.state @?= Unsolvable 1
+    step "saved cheatcode inputs reproduce a symbolic failure on a fresh VM"
+    let contract = "FoundryCheatcodeReplay"
+        base = config 1 ["test_model"]
+        configured = base { campaignConf = base.campaignConf { shrinkLimit = 10, symExecMaxIters = 16 } }
+    (checks, messages) <- runWithMessages contract configured False
+    check <- assertion "test_model" checks
+    didFail check @?= True
+    assertBool "storage delta reported" $ any (T.isInfixOf "slot 0x0 = 42" . T.pack) messages
+    assertBool "unchanged storage omitted" $ all (not . T.isInfixOf "slot 0x1 =" . T.pack) messages
+    let orderedDraws msg = case T.breakOn "randomUint-2 = 17" (T.pack msg) of
+          (_, rest) -> "randomUint-10 = 19" `T.isInfixOf` rest
+    assertBool "random draws reported in call order" $ any orderedDraws messages
+    (fresh, env, _) <- loadSolTests configured build (Just contract)
+    case eitherDecode (encode check.reproducer) of
+      Right [saved] -> do
+        (failure, _) <- runReaderT (execTx fresh saved) env
+        (control, _) <- runReaderT (execTx fresh saved { cheatcodeInputs = Nothing }) env
+        case (failure, control) of
+          (VMFailure _, VMSuccess _) -> pure ()
+          _ -> assertFailure "only the saved model should falsify the check"
+      _ -> assertFailure "expected one saved transaction"
     step "partial paths prevent a verified result"
     let bounded = config 3 ["arm", "invariant_notFinished"]
     _ <- run "FoundryBoundedVerification"

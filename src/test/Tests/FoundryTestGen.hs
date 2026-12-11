@@ -274,7 +274,7 @@ testForgeCompilation =
 testFallbackSyntax :: IO ()
 testFallbackSyntax =
   let fallbackTest = mkMinimalTest
-        { reproducer = [Tx (SolCall ("", [])) 0 0 0 0 0 (0, 0)] }
+        { reproducer = [Tx (SolCall ("", [])) 0 0 0 0 0 (0, 0) Nothing] }
   in testForgeCompiles "forge-fallback-test" "FallbackTest" fallbackTest "FallbackGenerated.t.sol"
 
 -- | Test that generated test with null bytes in arguments compiles with forge.
@@ -283,7 +283,7 @@ testNullBytes =
   let nullByteData = BS.pack [0x00, 0x01, 0x00, 0x02, 0x00, 0x00, 0x03]  -- Mix of null and non-null bytes
       nullByteArg = AbiBytes 32 (nullByteData <> BS.replicate (32 - BS.length nullByteData) 0)
       nullByteTest = mkMinimalTest
-        { reproducer = [Tx (SolCall ("checkBytes", [nullByteArg])) 0 0 0 0 0 (0, 0)] }
+        { reproducer = [Tx (SolCall ("checkBytes", [nullByteArg])) 0 0 0 0 0 (0, 0) Nothing] }
   in testForgeCompiles "forge-nullbyte-test" "NullByteTest" nullByteTest "NullByteGenerated.t.sol"
 
 -- | Helper function to test that generated Foundry code compiles with forge.
@@ -334,7 +334,8 @@ testBytes1Encoding = do
   let
     -- This reproducer failed to be encoded as a string in the past.
     reproducerTx = Tx
-      { call = SolCall ("f", [AbiBytes 1 "\x92"])
+      { cheatcodeInputs = Nothing
+      , call = SolCall ("f", [AbiBytes 1 "\x92"])
       , src = 0
       , dst = 0
       , value = 0
@@ -353,7 +354,8 @@ testPropertyTestGen :: IO ()
 testPropertyTestGen = do
   let
     reproducerTx = Tx
-      { call = SolCall ("inc", [])
+      { cheatcodeInputs = Nothing
+      , call = SolCall ("inc", [])
       , src = 0x10000
       , dst = 0
       , value = 0
@@ -422,7 +424,8 @@ testEventAssertionTestGen :: IO ()
 testEventAssertionTestGen = do
   let
     reproducerTx = Tx
-      { call = SolCall ("inc", [])
+      { cheatcodeInputs = Nothing
+      , call = SolCall ("inc", [])
       , src = 0x10000
       , dst = 0
       , value = 0
