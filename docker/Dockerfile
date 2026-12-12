@@ -9,16 +9,12 @@ RUN apk upgrade --no-cache &&\
         cmake \
         libtool
 
-RUN mkdir -p /etc/stack &&\
-    { echo "system-ghc: true" ;\
-      echo "install-ghc: false" ;\
-    } >> /etc/stack/config.yaml
-
 ENV LD_LIBRARY_PATH=/usr/local/lib PREFIX=/usr/local HOST_OS=Linux
 COPY . /echidna/
 WORKDIR /echidna
 RUN .github/scripts/install-libsecp256k1.sh
 RUN .github/scripts/install-libff.sh
+ENV STACK_CONFIG=/echidna/docker/stack-musl.yaml
 RUN stack setup && stack install --flag echidna:static --extra-include-dirs=/usr/local/include --extra-lib-dirs=/usr/local/lib
 
 

@@ -16,7 +16,7 @@ if [ "$HOST_OS" = "Linux" ]; then
 fi
 if [ "$HOST_OS" = "Windows" ]; then
   curl -fsSL "https://github.com/bitwuzla/bitwuzla/releases/download/$VERSION/Bitwuzla-Win64-x86_64-static.zip" -o bitwuzla.zip
-  unzip bitwuzla.zip
+  python -m zipfile -e bitwuzla.zip .
   cp Bitwuzla*/bin/bitwuzla.exe "$HOME/.local/bin/"
 fi
 

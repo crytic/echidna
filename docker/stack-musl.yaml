@@ -1,0 +1,8 @@
+system-ghc: true
+install-ghc: false
+
+# GHC loads hevm during Template Haskell compilation. musl needs the path to
+# the tinykeccak sublibrary relative to the hevm library in Cabal's build tree.
+configure-options:
+  hevm:
+    - --ghc-option=-optl-Wl,-rpath,$ORIGIN/tinykeccak
