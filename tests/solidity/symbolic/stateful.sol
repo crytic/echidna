@@ -1,7 +1,18 @@
 // SPDX-License-Identifier: MIT
 pragma solidity >=0.6.9;
 
+contract ImmutableReader {
+    uint256 private immutable marker;
+    constructor(uint256 value) public { marker = value; }
+    function read() public view returns (uint256) {
+        return marker;
+    }
+}
+
 contract StatefulChecks {
+    ImmutableReader private reader = new ImmutableReader(123);
+    function readMarker() public { x = reader.read(); }
+
     bool private ready;
     bool private flag;
     uint256 private x;

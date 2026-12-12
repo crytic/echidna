@@ -3,9 +3,12 @@
 
 module Echidna.Output.Source where
 
+import Control.Applicative ((<|>))
 import Control.Monad (unless)
 import Data.ByteString qualified as BS
 import Data.Foldable
+import Data.IORef (readIORef)
+import Data.IntSet qualified as IntSet
 import Data.List (nub, sort)
 import Data.List.NonEmpty qualified as NE
 import Data.Map (Map)
@@ -31,6 +34,9 @@ import Text.Mustache.Types (Template, Value(..))
 import Text.Printf (printf)
 
 import EVM.Dapp (srcMapCodePos, DappInfo(..))
+import EVM.Effects (CoveragePhase(..), readSymbolicCoverage)
+import EVM.Expr (maybeLitWordSimp)
+import EVM.Types (keccak')
 import EVM.Solidity (SourceCache(..), SrcMap, SolcContract(..))
 
 import Echidna.SourceAnalysis.Slither (AssertLocation(..), assertLocationList, SlitherInfo(..))
@@ -52,6 +58,36 @@ filterExcludedFiles excludePatterns commonPrefix allFiles =
         in any (`Glob.match` relativePath) patterns
   in filter (not . isExcluded . fst) allFiles
 
+-- | Source lines visited by hevm, independent of concrete transaction outcomes.
+type SymbolicLines = Map FilePath (S.Set Int)
+
+symbolicSourceLines :: Env -> SourceCache -> [SolcContract] -> IO SymbolicLines
+symbolicSourceLines env sc contracts = case env.symbolicCoverage of
+  Nothing -> pure mempty
+  Just handle -> do
+    hits <- readSymbolicCoverage handle
+    aliases <- readIORef env.codehashMap
+    let byCode = Map.fromList $ concatMap sourceMaps contracts
+        sourceMaps c =
+          [ ((RuntimeCoverage, keccak' c.runtimeCode), c.runtimeSrcmap)
+          , ((CreationCoverage, keccak' c.creationCode), c.creationSrcmap)
+          ]
+        -- Concrete coverage resolves deployed bytecode with patched immutables
+        -- and constructor arguments to the artifact's runtime hash.
+        byArtifact = Map.fromList [(c.runtimeCodehash, c) | c <- contracts]
+        lookupSource phase hash = Map.lookup (phase, hash) byCode <|> do
+          artifact <- Map.lookup hash aliases >>= (`Map.lookup` byArtifact)
+          pure $ case phase of
+            RuntimeCoverage -> artifact.runtimeSrcmap
+            CreationCoverage -> artifact.creationSrcmap
+    pure $ Map.fromListWith S.union
+      [(file, S.singleton line)
+      | ((phase, codeHash), indices) <- Map.toList hits
+      , Just hash <- [maybeLitWordSimp codeHash]
+      , Just sourceMap <- [lookupSource phase hash]
+      , i <- IntSet.toList indices
+      , Just (file, line) <- [Seq.lookup i sourceMap >>= srcMapCodePos sc]]
+
 saveCoverages
   :: Env
   -> Int
@@ -64,7 +100,8 @@ saveCoverages env seed d sc cs = do
       coverageExcludes = env.cfg.campaignConf.coverageExcludes
       projectName = env.cfg.projectName
   coverage <- mergeCoverageMaps env.dapp env.coverageRefInit env.coverageRefRuntime
-  mapM_ (\ty -> saveCoverage ty seed d sc cs coverage projectName coverageExcludes) fileTypes
+  symbolic <- symbolicSourceLines env sc cs
+  mapM_ (\ty -> saveCoverage ty seed d sc cs coverage symbolic projectName coverageExcludes) fileTypes
 
 saveCoverage
   :: CoverageFileType
@@ -73,15 +110,16 @@ saveCoverage
   -> SourceCache
   -> [SolcContract]
   -> FrozenCoverageMap
+  -> SymbolicLines
   -> Maybe Text
   -> [Text]
   -> IO ()
-saveCoverage fileType seed d sc cs covMap projectName excludePatterns = do
+saveCoverage fileType seed d sc cs covMap symbolic projectName excludePatterns = do
   let extension = coverageFileExtension fileType
       fn = d </> "covered." <> show seed <> extension
   currentTime <- getCurrentTime
   let timestamp = T.pack $ formatTime defaultTimeLocale "%B %d, %Y at %H:%M:%S UTC" currentTime
-      cc = ppCoveredCode fileType sc cs covMap projectName timestamp excludePatterns
+      cc = ppCoveredCode fileType sc cs covMap symbolic projectName timestamp excludePatterns
   createDirectoryIfMissing True d
   writeFile fn cc
 
@@ -101,22 +139,22 @@ saveLcovSnapshot env d = do
   timestamp <- formatTime defaultTimeLocale "%Y%m%d_%H%M%S" <$> getCurrentTime
   let fn = d </> "covered." <> timestamp <> coverageFileExtension Lcov
       cs = Map.elems env.dapp.solcByName
-      cc = ppCoveredCode Lcov env.dapp.sources cs coverage Nothing (T.pack timestamp)
+      cc = ppCoveredCode Lcov env.dapp.sources cs coverage mempty Nothing (T.pack timestamp)
              env.cfg.campaignConf.coverageExcludes
   createDirectoryIfMissing True d
   writeFile fn cc
   pure fn
 
 -- | Pretty-print the covered code
-ppCoveredCode :: CoverageFileType -> SourceCache -> [SolcContract] -> FrozenCoverageMap -> Maybe Text -> Text -> [Text] -> Text
-ppCoveredCode fileType sc cs s projectName timestamp excludePatterns
-  | null s = "Coverage map is empty"
-  | Html <- fileType = htmlTemplate filteredFiles runtimeLinesMap covLines projectName timestamp commonPrefix
+ppCoveredCode :: CoverageFileType -> SourceCache -> [SolcContract] -> FrozenCoverageMap -> SymbolicLines -> Maybe Text -> Text -> [Text] -> Text
+ppCoveredCode fileType sc cs s symbolic projectName timestamp excludePatterns
+  | null s && (fileType == Lcov || null symbolic) = "Coverage map is empty"
+  | Html <- fileType = htmlTemplate filteredFiles runtimeLinesMap covLines symbolic projectName timestamp commonPrefix
   | otherwise = let
     -- Pretty print individual file coverage
     ppFile (srcPath, srcLines) =
       let runtimeLines = fromMaybe mempty $ Map.lookup srcPath runtimeLinesMap
-          marked = markLines fileType srcLines runtimeLines (fromMaybe Map.empty (Map.lookup srcPath covLines))
+          marked = markLines fileType srcLines runtimeLines (Map.findWithDefault mempty srcPath symbolic) (fromMaybe Map.empty (Map.lookup srcPath covLines))
       in T.unlines (changeFileName srcPath : changeFileLines (V.toList marked))
     -- Text to add to top of the file
     topHeader = case fileType of
@@ -144,8 +182,8 @@ ppCoveredCode fileType sc cs s projectName timestamp excludePatterns
     runtimeLinesMap = buildRuntimeLinesMap sc cs
 
 -- | Mark one particular line, from a list of lines, keeping the order of them
-markLines :: CoverageFileType -> V.Vector Text -> S.Set Int -> Map Int [TxResult] -> V.Vector Text
-markLines fileType codeLines runtimeLines resultMap =
+markLines :: CoverageFileType -> V.Vector Text -> S.Set Int -> S.Set Int -> Map Int [TxResult] -> V.Vector Text
+markLines fileType codeLines runtimeLines symbolic resultMap =
   V.map markLine . V.filter shouldUseLine $ V.indexed codeLines
   where
   shouldUseLine (i, _) = case fileType of
@@ -154,7 +192,7 @@ markLines fileType codeLines runtimeLines resultMap =
   markLine (i, codeLine) =
     let n = i + 1
         results  = fromMaybe [] (Map.lookup n resultMap)
-        markers = sort $ nub $ getMarker <$> results
+        markers = sort (nub (getMarker <$> results)) ++ ['s' | S.member n symbolic]
         wrapLine :: Text -> Text
         wrapLine line = case fileType of
           Html -> "<span class='" <> cssClass <> "'>" <>
@@ -286,13 +324,13 @@ makeRelativePath basePath filePath =
       | otherwise = Nothing
 
 -- | Generate modern HTML coverage report using mustache template
-htmlTemplate :: [(FilePath, V.Vector Text)] -> Map FilePath (S.Set Int) -> Map FilePath (Map Int [TxResult]) -> Maybe Text -> Text -> FilePath -> Text
-htmlTemplate allFiles runtimeLinesMap covLines projectName timestamp commonPrefix =
-  substituteValue coverageTemplate $ buildTemplateContext allFiles runtimeLinesMap covLines projectName timestamp commonPrefix
+htmlTemplate :: [(FilePath, V.Vector Text)] -> Map FilePath (S.Set Int) -> Map FilePath (Map Int [TxResult]) -> SymbolicLines -> Maybe Text -> Text -> FilePath -> Text
+htmlTemplate allFiles runtimeLinesMap covLines symbolic projectName timestamp commonPrefix =
+  substituteValue coverageTemplate $ buildTemplateContext allFiles runtimeLinesMap covLines symbolic projectName timestamp commonPrefix
 
 -- | Build the context object for the mustache template
-buildTemplateContext :: [(FilePath, V.Vector Text)] -> Map FilePath (S.Set Int) -> Map FilePath (Map Int [TxResult]) -> Maybe Text -> Text -> FilePath -> Value
-buildTemplateContext allFiles runtimeLinesMap covLines projectName timestamp commonPrefix =
+buildTemplateContext :: [(FilePath, V.Vector Text)] -> Map FilePath (S.Set Int) -> Map FilePath (Map Int [TxResult]) -> SymbolicLines -> Maybe Text -> Text -> FilePath -> Value
+buildTemplateContext allFiles runtimeLinesMap covLines symbolic projectName timestamp commonPrefix =
   let
     totalFiles = length allFiles
     (totalLines, totalCoveredLines, totalActiveLines) = calculateTotalStats allFiles runtimeLinesMap covLines
@@ -303,7 +341,7 @@ buildTemplateContext allFiles runtimeLinesMap covLines projectName timestamp com
       Just name -> "Echidna Coverage Report - " <> name
       Nothing -> "Echidna Coverage Report"
 
-    filesData = map (buildFileContext runtimeLinesMap covLines commonPrefix) allFiles
+    filesData = map (buildFileContext runtimeLinesMap covLines symbolic commonPrefix) allFiles
   in toMustache $ (Map.fromList :: [(Text, Value)] -> Map Text Value)
     [ ("title", toMustache title)
     , ("totalFiles", toMustache $ T.pack $ show totalFiles)
@@ -317,8 +355,8 @@ buildTemplateContext allFiles runtimeLinesMap covLines projectName timestamp com
     ]
 
 -- | Build context for a single file
-buildFileContext :: Map FilePath (S.Set Int) -> Map FilePath (Map Int [TxResult]) -> FilePath -> (FilePath, V.Vector Text) -> Value
-buildFileContext runtimeLinesMap covLines commonPrefix (srcPath, srcLines) =
+buildFileContext :: Map FilePath (S.Set Int) -> Map FilePath (Map Int [TxResult]) -> SymbolicLines -> FilePath -> (FilePath, V.Vector Text) -> Value
+buildFileContext runtimeLinesMap covLines symbolic commonPrefix (srcPath, srcLines) =
   let
     runtimeLines = fromMaybe mempty $ Map.lookup srcPath runtimeLinesMap
     covered = fromMaybe Map.empty (Map.lookup srcPath covLines)
@@ -330,7 +368,7 @@ buildFileContext runtimeLinesMap covLines commonPrefix (srcPath, srcLines) =
     displayPath = makeRelativePath commonPrefix srcPath
     fileId = T.pack $ map (\c -> if c `elem` ("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789" :: String) then c else '_') displayPath
 
-    linesData = V.toList $ V.imap (buildLineContext runtimeLines covered) srcLines
+    linesData = V.toList $ V.imap (buildLineContext runtimeLines covered (Map.findWithDefault mempty srcPath symbolic)) srcLines
   in toMustache $ (Map.fromList :: [(Text, Value)] -> Map Text Value)
     [ ("fileId", toMustache fileId)
     , ("filePath", toMustache $ T.pack displayPath)
@@ -343,8 +381,8 @@ buildFileContext runtimeLinesMap covLines commonPrefix (srcPath, srcLines) =
     ]
 
 -- | Build context for a single line of code
-buildLineContext :: S.Set Int -> Map Int [TxResult] -> Int -> Text -> Value
-buildLineContext runtimeLines covered lineIndex codeLine =
+buildLineContext :: S.Set Int -> Map Int [TxResult] -> S.Set Int -> Int -> Text -> Value
+buildLineContext runtimeLines covered symbolic lineIndex codeLine =
   let
     lineNum = lineIndex + 1
     results = fromMaybe [] (Map.lookup lineNum covered)
@@ -357,6 +395,7 @@ buildLineContext runtimeLines covered lineIndex codeLine =
 
   in toMustache $ (Map.fromList :: [(Text, Value)] -> Map Text Value) $ catMaybes
     [ Just ("lineNumber", toMustache $ T.pack $ show lineNum)
+    , Just ("symbolic", toMustache (S.member lineNum symbolic))
     , Just ("sourceCode", toMustache codeLine)
     , fmap (\v -> ("rowClass", toMustache v)) rowClass
     ]

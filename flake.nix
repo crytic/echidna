@@ -132,8 +132,8 @@
             ((hspkgs pkgs).callCabal2nix "hevm" (pkgs.fetchFromGitHub {
               owner = "argotorg";
               repo = "hevm";
-              rev = "affa3e63555f7a8a94582afd887b32a88977970f";
-              sha256 = "sha256-8Ebk0OavdL3PGYSmGorbnd3DoL0AYb9RyptQhX20SZA=";
+              rev = "83b82e5e86f3f1153fa0b43db267866645af0a4b";
+              sha256 = "sha256-lDCN4BkbfSr14JAzipIFbMpPt1NE8CrKG6VvlmTplrg=";
             }) { secp256k1 = pkgs.secp256k1; })
             (
               [

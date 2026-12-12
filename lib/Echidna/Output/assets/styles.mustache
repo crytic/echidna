@@ -508,6 +508,23 @@ header {
     background: rgba(var(--danger-rgb), 0.1);
 }
 
+tr[data-symbolic] {
+    background: #dbeafe;
+}
+
+.row-line-covered[data-symbolic] {
+    background: rgba(var(--success-rgb), 0.1);
+}
+
+tr[data-symbolic] .row-source {
+    box-shadow: inset 4px 0 #2563eb;
+}
+
+.symbolic-badge {
+    color: #1e40af;
+    background: #dbeafe;
+}
+
 /* Footer */
 footer {
     background: var(--surface);

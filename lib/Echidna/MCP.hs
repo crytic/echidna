@@ -41,7 +41,7 @@ import EVM.Solidity (Method(..), SolcContract(..))
 import Echidna (loadInitialCorpus)
 import Echidna.ABI (coercePrototype, encodeSig)
 import Echidna.MCP.Parse (parseFuzzSequence)
-import Echidna.Output.Source (ppCoveredCode, saveLcovSnapshot)
+import Echidna.Output.Source (ppCoveredCode, saveLcovSnapshot, symbolicSourceLines)
 import Echidna.Types.Campaign
   ( CampaignConf(..), SampleStats(..), WorkerState(..), getNFuzzWorkers
   , mergeSampleStats, takeStrict )
@@ -381,6 +381,7 @@ showCoverage env args = case Map.toList . matching <$> requiredText "contract" a
       <> ". Pass the full name."
   Right [(fullName, contract)] -> do
     covMap <- mergeCoverageMaps env.dapp env.coverageRefInit env.coverageRefRuntime
+    symbolic <- symbolicSourceLines env env.dapp.sources (Map.elems env.dapp.solcByName)
     let
       -- Report on every contract that has coverage, not just the one asked
       -- about: a line of a base contract is reached by executing the derived
@@ -390,7 +391,7 @@ showCoverage env args = case Map.toList . matching <$> requiredText "contract" a
       covered = filter ((`Map.member` covMap) . (.runtimeCodehash))
                        (Map.elems env.dapp.solcByName)
       contracts = if null covered then [contract] else covered
-      report = ppCoveredCode Txt env.dapp.sources contracts covMap Nothing "" []
+      report = ppCoveredCode Txt env.dapp.sources contracts covMap symbolic Nothing "" []
     pure $ Right $ "```\n" <> fileSection (sourceFile fullName) report <> "```"
   where
   -- solcByName keys are "path:Contract", so a bare contract name matches on

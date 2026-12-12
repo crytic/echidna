@@ -18,7 +18,7 @@ import UnliftIO.STM (newBroadcastTChanIO)
 import EVM (cheatCode)
 import EVM.ABI (AbiValue(AbiAddress))
 import EVM.Dapp (dappInfo)
-import EVM.Effects (TTY(..), ReadConfig(..), defaultConfig)
+import EVM.Effects (TTY(..), ReadConfig(..), defaultConfig, newSymbolicCoverage)
 import EVM.Fetch qualified
 import EVM.Solidity (BuildOutput(..), Contracts(Contracts), Method(..), Mutability(..), SolcContract(..))
 import EVM.Types hiding (Env)
@@ -131,6 +131,7 @@ mkEnv cfg buildOutput tests world slitherInfo = do
   bus <- newBroadcastTChanIO
   coverageRefInit <- newIORef mempty
   coverageRefRuntime <- newIORef mempty
+  symbolicCoverage <- traverse (const newSymbolicCoverage) cfg.campaignConf.knownCoverage
   corpusRef <- newIORef mempty
   testRefs <- traverse newIORef tests
   fetchSession <- EVM.Fetch.mkSession cfg.campaignConf.corpusDir (fromIntegral <$> cfg.rpcBlock)
@@ -145,6 +146,6 @@ mkEnv cfg buildOutput tests world slitherInfo = do
         , method <- Map.elems contract.abiMap
         ]
   pure $ Env { cfg, dapp, codehashMap, fetchSession, contractNameCache
-             , chainId, eventQueue, bus, coverageRefInit, coverageRefRuntime, corpusRef, testRefs, world
+             , chainId, eventQueue, bus, coverageRefInit, coverageRefRuntime, symbolicCoverage, corpusRef, testRefs, world
              , slitherInfo, useColor, functionSelectors
              }
