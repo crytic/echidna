@@ -150,18 +150,18 @@ jobs:
           path: |
             ~/.local
             D:\a\_temp\msys64\home\runneradmin\.local
-          key: ${{ runner.os }}-local-${{ env.CACHE_VERSION }}-${{ hashFiles('.github/scripts/install-*') }}
+          key: ${{ runner.os }}-local-${{ env.CACHE_VERSION }}-${{ hashFiles('.github/scripts/install-*', '.github/scripts/windows-ghc-toolchain.cmake') }}
 
       - name: Configure static build flags
         run: |
           printf "\nflags:\n  hevm:\n    static-secp256k1: true\n  echidna:\n    static: true\n" >> stack.yaml
-          # GHC loads hevm during Template Haskell compilation. On musl its
-          # in-tree library must be able to locate the tinykeccak sublibrary.
           if [ "$HOST_OS" = "Linux" ]; then
-            sed -i 's|^  hevm: -O2$|  hevm: -O2 -optl-Wl,-rpath,$ORIGIN/tinykeccak|' stack.yaml
+            echo "STACK_CONFIG=$PWD/docker/stack-musl.yaml" >> "$GITHUB_ENV"
           fi
           if [ "$HOST_OS" = "Windows" ]; then
             printf "  zlib:\n    bundled-c-zlib: true\n" >> stack.yaml
+            # TODO: Drop this GMP override once hevm includes d47af00136e7.
+            printf "\nconfigure-options:\n  hevm: [--ghc-option=-optcxx-DGMP_STATICLIB]\n" >> stack.yaml
           fi
         env:
           HOST_OS: ${{ runner.os }}
@@ -176,7 +176,7 @@ jobs:
             !${{ steps.stack.outputs.stack-root || '~/.stack' }}/pantry/hackage/*.tar
             !${{ steps.stack.outputs.stack-root || '~/.stack' }}/pantry/hackage/*.tar.gz
             !${{ steps.stack.outputs.stack-root || '~/.stack' }}/config.yaml
-          key: ${{ runner.os }}-stack-${{ env.CACHE_VERSION }}-${{ hashFiles('package.yaml', 'stack.yaml') }}
+          key: ${{ runner.os }}-stack-${{ env.CACHE_VERSION }}-${{ hashFiles('package.yaml', 'stack.yaml', 'docker/stack-musl.yaml') }}
 
       - name: Build Libraries
         run: |

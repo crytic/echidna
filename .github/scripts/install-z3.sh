@@ -17,7 +17,7 @@ if [ "$HOST_OS" = "Linux" ]; then
 fi
 if [ "$HOST_OS" = "Windows" ]; then
   curl -fsSL -o z3.zip "https://github.com/Z3Prover/z3/releases/download/z3-$VERSION/z3-$VERSION-x64-win.zip"
-  unzip z3.zip
+  python -m zipfile -e z3.zip .
   cp -a z3-*/bin/* "$HOME/.local/bin/"
   rm -rf z3-*/ z3.zip
 fi

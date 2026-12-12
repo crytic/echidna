@@ -4,20 +4,25 @@
   hostHaskellPackages,
 }:
 
-# Use a patched build-time interpreter for the x86_64 musl release. See
-# iserv-symbols.c for the upstream source, crash diagnosis, and replacement's
-# purpose. Override only this package's interpreter, leaving dependencies cached.
+# Use a patched interpreter to run Template Haskell in the musl release builds.
 package:
-if pkgs.stdenv.hostPlatform.system != "x86_64-linux" then
+let
+  inherit (pkgs.stdenv.hostPlatform) system;
+in
+if !(builtins.elem system [ "aarch64-linux" "x86_64-linux" ]) then
   package
 else
   let
+    arm64LinkerObject = pkgs.callPackage ./ghc-aarch64-linker.nix {
+      inherit (hostHaskellPackages) ghc;
+    };
+    arm64Flags = pkgs.lib.optional (system == "aarch64-linux") "--ghc-option=${arm64LinkerObject}";
     interpreter = pkgs.haskell.lib.overrideCabal hostHaskellPackages.iserv-proxy (old: {
       enableLibraryProfiling = false;
       enableExecutableProfiling = false;
-      # This path is inside iserv-proxy's unpacked source. Its Cabal file already
-      # includes it in the x86_64 Linux interpreter's c-sources.
-      postPatch = (old.postPatch or "") + ''
+      configureFlags = (old.configureFlags or [ ]) ++ arm64Flags;
+      # Expose musl's symbols to the x86_64 interpreter. See iserv-symbols.c.
+      postPatch = (old.postPatch or "") + pkgs.lib.optionalString (system == "x86_64-linux") ''
         cp ${./iserv-symbols.c} cbits/symbols.x86_64-musl.c
       '';
     });
