@@ -62,6 +62,10 @@
                   "--pattern=!/traverseOf_ (_Left % itraversed % _1 % ifolded)/ && !/iover (itraversed..itraversed)/ && !/iset (itraversed..)/"
                 ];
               });
+            } // pkgs.lib.optionalAttrs (system == "aarch64-linux" && !ps.stdenv.hostPlatform.isStatic) {
+              # Give time-manager's test executable a 1 ms tick. The default
+              # 10 ms tick can miss its 10 ms deadlines on virtual ARM CPUs.
+              time-manager = ps.haskell.lib.appendConfigureFlag hprev.time-manager "--ghc-option=-with-rtsopts=-V0.001";
             };
           };
 
