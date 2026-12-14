@@ -238,7 +238,10 @@
             packages = [
               hs.echidna
               slither-analyzer
-              foundry-bin
+              # The ARM Linux builds of forge and cast link against libudev.
+              (foundry-bin.overrideAttrs (old: lib.optionalAttrs (system == "aarch64-linux") {
+                buildInputs = (old.buildInputs or [ ]) ++ [ udev ];
+              }))
               bitwuzla
               cvc5
               z3
