@@ -391,8 +391,8 @@ to produce a fully static binary.
 $ nix build .#echidna-redistributable
 ```
 
-On x86_64 Linux, use `nix build .#packages.x86_64-windows.echidna` or
-`nix build .#packages.x86_64-windows.echidna-redistributable` to cross-compile for 64-bit Windows.
+On x86_64 Linux, `nix build .#packages.x86_64-windows.echidna` builds the Windows executable with its DLLs.
+Use `nix build .#packages.x86_64-windows.echidna-redistributable` for a standalone `echidna.exe`.
 
 Nix will automatically install all the dependencies required for development
 including `crytic-compile` and `solc`. A quick way to start developing Echidna:

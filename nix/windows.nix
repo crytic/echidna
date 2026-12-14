@@ -1,12 +1,16 @@
 {
   pkgs,
   hspkgs,
-  hevmRev,
 }:
 
 let
   inherit (pkgs) lib;
-  inherit (pkgs.haskell.lib) overrideCabal enableCabalFlag;
+  inherit (pkgs.haskell.lib)
+    addBuildDepend
+    appendConfigureFlags
+    enableCabalFlag
+    overrideCabal
+    ;
 
   # Build GHC and its target libraries against the same static GMP.
   cross = import pkgs.path {
@@ -28,33 +32,30 @@ let
       )
     ];
   };
-  stdenv = cross.stdenvAdapters.makeStaticLibraries cross.stdenv;
-  inherit (cross) gmp;
-  secp256k1 = cross.secp256k1.override { inherit stdenv; };
-  libff =
-    (cross.libff.override {
-      inherit gmp;
-      enableStatic = true;
-    }).overrideAttrs
-      (old: {
-        # hevm's patch handles 32-bit unsigned long on 64-bit Windows.
-        patches = (old.patches or [ ]) ++ [
-          (pkgs.fetchpatch {
-            url = "https://raw.githubusercontent.com/argotorg/hevm/${hevmRev}/.github/scripts/libff.patch";
-            hash = "sha256-5KKyQH4qSftUCn3bXluJ6JaFRktvn01T60MPdUlL7mc=";
-          })
-        ];
-        cmakeFlags = old.cmakeFlags ++ [ "-DCURVE=ALT_BN128" ];
-        # libff disables CPU profiling on Windows for MSVC. MinGW needs the
-        # same guard because its UCRT has no clock_gettime.
-        postPatch = (old.postPatch or "") + ''
-          substituteInPlace libff/common/profiling.cpp \
-            --replace-fail '#if _MSC_VER' '#ifdef _WIN32'
-        '';
-        meta = old.meta // {
-          platforms = lib.platforms.windows;
-        };
-      });
+
+  libff = cross.libff.overrideAttrs (old: {
+    # hevm's patch handles 32-bit unsigned long on 64-bit Windows.
+    patches = (old.patches or [ ]) ++ [
+      (pkgs.fetchpatch {
+        url = "https://raw.githubusercontent.com/argotorg/hevm/affa3e63555f7a8a94582afd887b32a88977970f/.github/scripts/libff.patch";
+        hash = "sha256-5KKyQH4qSftUCn3bXluJ6JaFRktvn01T60MPdUlL7mc=";
+      })
+    ];
+    cmakeFlags = old.cmakeFlags ++ [
+      "-DCURVE=ALT_BN128"
+      # Re-exporting GMP from libff.dll conflicts with GHC's static GMP.
+      "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,--exclude-libs,libgmp.a"
+    ];
+    # libff disables CPU profiling on Windows for MSVC. MinGW needs the
+    # same guard because its UCRT has no clock_gettime.
+    postPatch = (old.postPatch or "") + ''
+      substituteInPlace libff/common/profiling.cpp \
+        --replace-fail '#if _MSC_VER' '#ifdef _WIN32'
+    '';
+    meta = old.meta // {
+      platforms = lib.platforms.windows;
+    };
+  });
 
   basePackages = hspkgs cross;
   ghc = basePackages.ghc.overrideAttrs (old: {
@@ -101,9 +102,8 @@ let
       });
       mkDerivation = args: super.mkDerivation (args // { enableLibraryProfiling = false; });
 
-      hevm = enableCabalFlag (super.hevm.override { inherit gmp libff secp256k1; }) "static-secp256k1";
-
-      # Read the coverage templates as UTF-8 regardless of the Windows code page.
+      # embedTemplate uses the Windows code page and corrupts UTF-8 coverage icons.
+      # https://github.com/JustusAdam/mustache/issues/24
       mustache = overrideCabal super.mustache (old: {
         postPatch = (old.postPatch or "") + ''
           substituteInPlace src/Text/Mustache/Compile.hs \
@@ -112,42 +112,53 @@ let
       });
 
       # Nixpkgs generates its Hackage expressions on Unix, so select the
-      # Windows dependencies for the certificate store, terminal and zlib.
-      crypton-x509-system = pkgs.haskell.lib.addBuildDepend super.crypton-x509-system self.asn1-encoding;
+      # Windows dependencies for the certificate store and terminal.
+      crypton-x509-system = addBuildDepend super.crypton-x509-system self.asn1-encoding;
       vty-crossplatform = super.vty-crossplatform.override { vty-unix = self.vty-windows; };
-      zlib = overrideCabal super.zlib (old: {
-        libraryHaskellDepends = old.libraryHaskellDepends ++ [ self.zlib-clib ];
-        libraryPkgconfigDepends = [ ];
-        configureFlags = (old.configureFlags or [ ]) ++ [ "-fbundled-c-zlib" ];
-      });
     }
   );
 
-  echidna = enableCabalFlag hs.echidna "static";
+  # The Template Haskell interpreter also needs the DLLs at build time.
+  # secp256k1 installs its DLL in bin and libff loads the MinGW C++ runtime.
+  hevm = appendConfigureFlags (hs.hevm.override { inherit libff; }) [
+    "--extra-lib-dirs=${cross.secp256k1}/bin"
+    "--extra-lib-dirs=${cross.stdenv.cc.cc.lib}/${cross.stdenv.hostPlatform.config}/lib"
+  ];
+  hevm-static = enableCabalFlag (hs.hevm.override {
+    libff = libff.override { enableStatic = true; };
+    secp256k1 = cross.secp256k1.override {
+      stdenv = cross.stdenvAdapters.makeStaticLibraries cross.stdenv;
+    };
+  }) "static-secp256k1";
+  echidna-static = enableCabalFlag (hs.echidna.override { hevm = hevm-static; }) "static";
 
   inherit (cross.stdenv.cc) bintools;
   objdump = "${bintools}/bin/${bintools.targetPrefix}objdump";
 in
 {
-  inherit echidna;
+  # Nixpkgs puts the MinGW runtime DLLs next to the regular executable.
+  echidna = hs.echidna.override { inherit hevm; };
 
   # Ship just the executable. Reject Nix dependencies and non-system DLLs.
-  echidna-redistributable = pkgs.runCommand "echidna-${echidna.version}-windows" {
-    allowedReferences = [ ];
-  } ''
-    set -o pipefail
-    install -Dm755 ${echidna}/bin/echidna.exe "$out/bin/echidna.exe"
-    cd "$out/bin"
-    ${objdump} -f echidna.exe | grep -F 'file format pei-x86-64'
-    ${objdump} -p echidna.exe | awk '/DLL Name:/ { print tolower($3) }' > "$TMPDIR/imports"
-    test -s "$TMPDIR/imports"
-    while read -r dll; do
-      case "$dll" in
-        api-ms-win-crt-*.dll|advapi32.dll|crypt32.dll|dbghelp.dll|gdi32.dll|\
-        kernel32.dll|ntdll.dll|ole32.dll|rpcrt4.dll|shell32.dll|\
-        user32.dll|winmm.dll|ws2_32.dll) ;;
-        *) echo "Unexpected Windows dependency: $dll" >&2; exit 1 ;;
-      esac
-    done < "$TMPDIR/imports"
-  '';
+  echidna-redistributable =
+    pkgs.runCommand "echidna-${echidna-static.version}-windows"
+      {
+        allowedReferences = [ ];
+      }
+      ''
+        set -o pipefail
+        install -Dm755 ${echidna-static}/bin/echidna.exe "$out/bin/echidna.exe"
+        cd "$out/bin"
+        ${objdump} -f echidna.exe | grep -F 'file format pei-x86-64'
+        ${objdump} -p echidna.exe | awk '/DLL Name:/ { print tolower($3) }' > "$TMPDIR/imports"
+        test -s "$TMPDIR/imports"
+        while read -r dll; do
+          case "$dll" in
+            api-ms-win-crt-*.dll|advapi32.dll|crypt32.dll|dbghelp.dll|gdi32.dll|\
+            kernel32.dll|ntdll.dll|ole32.dll|rpcrt4.dll|shell32.dll|\
+            user32.dll|winmm.dll|ws2_32.dll) ;;
+            *) echo "Unexpected Windows dependency: $dll" >&2; exit 1 ;;
+          esac
+        done < "$TMPDIR/imports"
+      '';
 }

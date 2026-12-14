@@ -92,15 +92,13 @@
           (ncurses.override { enableStatic = true; })
         ];
 
-        hevmRev = "affa3e63555f7a8a94582afd887b32a88977970f";
-
         # Update the bounds for the pinned package set and use ram for
         # crypton 1.1's Data.ByteArray before cabal2nix resolves dependencies.
         hevmSource = pkgs.applyPatches {
           src = pkgs.fetchFromGitHub {
             owner = "argotorg";
             repo = "hevm";
-            rev = hevmRev;
+            rev = "affa3e63555f7a8a94582afd887b32a88977970f";
             hash = "sha256-8Ebk0OavdL3PGYSmGorbnd3DoL0AYb9RyptQhX20SZA=";
           };
           patches = [ ./nix/hevm-dependencies.patch ];
@@ -209,7 +207,7 @@
 
       in
       if windows then {
-        packages = import ./nix/windows.nix { inherit pkgs hspkgs hevmRev; };
+        packages = import ./nix/windows.nix { inherit pkgs hspkgs; };
       } else {
         packages = {
           inherit (hs) echidna;
