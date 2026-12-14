@@ -2,11 +2,6 @@
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixpkgs-unstable";
     flake-utils.url = "github:numtide/flake-utils";
-    foundry = {
-      url = "github:shazow/foundry.nix/stable";
-      inputs.nixpkgs.follows = "nixpkgs";
-      inputs.flake-utils.follows = "flake-utils";
-    };
     flake-compat = {
       url = "github:edolstra/flake-compat";
       flake = false;
@@ -23,7 +18,6 @@
       nixpkgs,
       flake-utils,
       solc-pkgs,
-      foundry,
       ...
     }:
     flake-utils.lib.eachSystem (flake-utils.lib.defaultSystems ++ [ "x86_64-windows" ]) (
@@ -32,10 +26,7 @@
         windows = system == "x86_64-windows";
         pkgs = import nixpkgs {
           system = if windows then "x86_64-linux" else system;
-          overlays = [
-            solc-pkgs.overlay
-            foundry.overlay
-          ];
+          overlays = [ solc-pkgs.overlay ];
         };
 
         # Match Stack. The locked nixpkgs ghc912 alias points to 9.12.5-rc4.
@@ -240,10 +231,7 @@
             packages = [
               hs.echidna
               slither-analyzer
-              # The ARM Linux builds of forge and cast link against libudev.
-              (foundry-bin.overrideAttrs (old: lib.optionalAttrs (system == "aarch64-linux") {
-                buildInputs = (old.buildInputs or [ ]) ++ [ udev ];
-              }))
+              foundry
               bitwuzla
               cvc5
               z3

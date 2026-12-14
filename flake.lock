@@ -34,30 +34,6 @@
         "type": "github"
       }
     },
-    "foundry": {
-      "inputs": {
-        "flake-utils": [
-          "flake-utils"
-        ],
-        "nixpkgs": [
-          "nixpkgs"
-        ]
-      },
-      "locked": {
-        "lastModified": 1794215923,
-        "narHash": "sha256-Pm1Pxx/o3rnkxgMJyTa1IPFZATK+lV6ceO6ZNbBv/dk=",
-        "owner": "shazow",
-        "repo": "foundry.nix",
-        "rev": "96d9bd0157a25fbef2152b126eef6e8d659b5e80",
-        "type": "github"
-      },
-      "original": {
-        "owner": "shazow",
-        "ref": "stable",
-        "repo": "foundry.nix",
-        "type": "github"
-      }
-    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1797024251,
@@ -78,7 +54,6 @@
       "inputs": {
         "flake-compat": "flake-compat",
         "flake-utils": "flake-utils",
-        "foundry": "foundry",
         "nixpkgs": "nixpkgs",
         "solc-pkgs": "solc-pkgs"
       }
