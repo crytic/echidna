@@ -1,0 +1,33 @@
+diff --git a/hevm.cabal b/hevm.cabal
+--- a/hevm.cabal
++++ b/hevm.cabal
+@@ -179,5 +179,5 @@ library
+     directory                         >= 1.3.6 && < 1.4,
+     system-cxx-std-lib                >= 1.0 && < 2.0,
+-    QuickCheck                        >= 2.13.2 && < 2.16,
++    QuickCheck                        >= 2.13.2 && < 2.17,
+     Decimal                           >= 0.5.1 && < 0.6,
+     containers                        >= 0.6.0 && < 0.8,
+@@ -195,6 +195,6 @@ library
+     filepath                          >= 1.4.2 && < 1.6,
+     cereal                            >= 0.5.8 && < 0.6,
+-    crypton                           >= 0.32 && < 1.1,
+-    memory                            >= 0.16.0 && < 0.20,
++    crypton                           >= 1.1 && < 1.2,
++    ram                               >= 0.22 && < 0.23,
+     data-dword                        >= 0.3.1 && < 0.4,
+     process                           >= 1.6.5 && < 1.7,
+@@ -212,5 +212,5 @@ library
+     rosezipper                        >= 0.2 && < 0.3,
+     wreq                              >= 0.5.3 && < 0.6,
+-    random                            >= 1.2 && < 1.3,
++    random                            >= 1.2 && < 1.4,
+     regex-tdfa                        >= 1.2.3 && < 1.4,
+     base                              >= 4.20 && < 5,
+@@ -221,5 +221,5 @@ library
+     spawn                             >= 0.3 && < 0.4,
+     filepattern                       >= 0.1.2 && < 0.2,
+-    witch                             >= 1.1 && < 1.4,
++    witch                             >= 1.1 && < 1.5,
+     unliftio-core                     >= 0.2.1 && < 0.3,
+     split                             >= 0.2.3 && < 0.3,

@@ -8,7 +8,7 @@ packages:
 
 # Relax the `tls < 2.2` upper bounds of the tls consumers so they can use tls 2.2.2
 # (they all compile fine against it). crypton-connection has no release targeting tls 2.2
-# at all (0.4.5 caps < 2.2, 0.4.6 needs >= 2.3). Mirrors the doJailbreaks in flake.nix.
+# at all (0.4.5 caps < 2.2, 0.4.6 needs >= 2.3).
 allow-newer: true
 allow-newer-deps:
 # nixpkgs also relaxes aeson-optics' base bound for newer GHCs.
@@ -39,7 +39,7 @@ extra-deps:
 
 # The MCP server needs mcp-server >= 0.2.0.1 for its Streamable HTTP conformance
 # fixes, and that needs http-types >= 0.12.6 for the `hOrigin` re-export it
-# imports from the umbrella module. Mirrors the overrides in flake.nix.
+# imports from the umbrella module.
 - mcp-server-0.2.0.1
 - http-types-0.12.6
 

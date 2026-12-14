@@ -56,8 +56,6 @@ let
         };
       });
 
-  # The cross overlay also reaches Hadrian's native bootstrap. Give its
-  # stage0 libraries the native headers and libraries explicitly.
   basePackages = hspkgs cross;
   ghc = basePackages.ghc.overrideAttrs (old: {
     # Fix PE runtime linking of PC64 and imported function types.
@@ -65,49 +63,25 @@ let
       ./ghc-pe-pc64.patch
       ./ghc-pe-import-type.patch
     ];
+
+    # The cross overlay also reaches Hadrian's native bootstrap.
     hadrianFlags = old.hadrianFlags ++ [
       "stage0.ghci.cabal.configure.opts += --extra-include-dirs=${pkgs.libffi.dev}/include --extra-lib-dirs=${pkgs.libffi}/lib"
       "stage0.ghc-bignum.cabal.configure.opts += --extra-include-dirs=${pkgs.gmp.dev}/include --extra-lib-dirs=${pkgs.gmp}/lib"
     ];
+
+    # Use Clang's integrated assembler for COFF split sections, including
+    # iserv-proxy. Keep MinGW GCC for compiling C and linking. Clang does
+    # not accept the .ident directive detected with GNU as.
+    nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.makeWrapper ];
+    postInstall = old.postInstall + ''
+      ghc-settings-edit "$settingsFile" "target has .ident directive" NO
+      wrapProgram "$out/bin/${basePackages.ghc.targetPrefix}${basePackages.ghc.haskellCompilerName}" \
+        --add-flags "-pgma${pkgs.llvmPackages_21.clang-unwrapped}/bin/clang" \
+        --add-flags "-opta--target=${cross.stdenv.hostPlatform.config}"
+    '';
   });
-
-  # GHC's COFF split sections need LLVM's integrated assembler. Clang does
-  # not accept the .ident directive configured for GNU as, so adjust the
-  # compiler settings without changing its target libraries.
-  clangSettings = pkgs.runCommand "echidna-windows-ghc-settings" { } ''
-    mkdir -p "$out/lib"
-    libdir=$(${ghc}/bin/${ghc.targetPrefix}ghc --print-libdir)
-    for file in "$libdir"/../*; do
-      if [ "$(basename "$file")" != lib ]; then ln -s "$file" "$out/"; fi
-    done
-    for file in "$libdir"/*; do
-      if [ "$(basename "$file")" = settings ]; then
-        sed 's/"target has .ident directive","YES"/"target has .ident directive","NO"/' "$file" > "$out/lib/settings"
-      else
-        ln -s "$file" "$out/lib/"
-      fi
-    done
-    grep -q '"target has .ident directive","NO"' "$out/lib/settings"
-  '';
-
-  # Apply the assembler choice to the base set as well: iserv-proxy and its
-  # target dependencies are built there, before the app-specific extension.
-  base = (basePackages.override { inherit ghc; }).extend (
-    self: super: {
-      mkDerivation =
-        args:
-        super.mkDerivation (
-          args
-          // {
-            configureFlags = (args.configureFlags or [ ]) ++ [
-              "--ghc-option=-B${clangSettings}/lib"
-              "--ghc-option=-pgma${pkgs.llvmPackages_21.clang-unwrapped}/bin/clang"
-              "--ghc-option=-opta--target=x86_64-w64-mingw32"
-            ];
-          }
-        );
-    }
-  );
+  base = basePackages.override { inherit ghc; };
 
   iservSrc = pkgs.fetchFromGitHub {
     owner = "stable-haskell";

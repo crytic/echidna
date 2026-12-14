@@ -26,10 +26,12 @@
       foundry,
       ...
     }:
-    let
-      forSystem = system: let
+    flake-utils.lib.eachSystem (flake-utils.lib.defaultSystems ++ [ "x86_64-windows" ]) (
+      system:
+      let
+        windows = system == "x86_64-windows";
         pkgs = import nixpkgs {
-          inherit system;
+          system = if windows then "x86_64-linux" else system;
           overlays = [
             solc-pkgs.overlay
             foundry.overlay
@@ -55,14 +57,10 @@
               }));
 
               # GHC 9.12.4 panics while optimizing ghcide's Core.Shake.
-              ghcide = ps.haskell.lib.overrideCabal hprev.ghcide (old: {
-                configureFlags = (old.configureFlags or [ ]) ++ [ "--ghc-option=-O0" ];
-              });
+              ghcide = ps.haskell.lib.appendConfigureFlag hprev.ghcide "--ghc-option=-O0";
 
               # Avoid invalid interface unfoldings from this compiler in HLS.
-              hls-plugin-api = ps.haskell.lib.overrideCabal hprev.hls-plugin-api (old: {
-                configureFlags = (old.configureFlags or [ ]) ++ [ "--ghc-option=-O0" ];
-              });
+              hls-plugin-api = ps.haskell.lib.appendConfigureFlag hprev.hls-plugin-api "--ghc-option=-O0";
 
               # GHC 9.12 changes the generated Core for three inspection tests
               # in optics 0.4.2.1. Keep the remaining tests enabled.
@@ -71,7 +69,6 @@
                   "--pattern=!/traverseOf_ (_Left % itraversed % _1 % ifolded)/ && !/iover (itraversed..itraversed)/ && !/iset (itraversed..)/"
                 ];
               });
-
             };
           };
 
@@ -98,24 +95,24 @@
 
         hevmRev = "affa3e63555f7a8a94582afd887b32a88977970f";
 
+        # Update the bounds for the pinned package set and use ram for
+        # crypton 1.1's Data.ByteArray before cabal2nix resolves dependencies.
+        hevmSource = pkgs.applyPatches {
+          src = pkgs.fetchFromGitHub {
+            owner = "argotorg";
+            repo = "hevm";
+            rev = hevmRev;
+            hash = "sha256-8Ebk0OavdL3PGYSmGorbnd3DoL0AYb9RyptQhX20SZA=";
+          };
+          patches = [ ./nix/hevm-dependencies.patch ];
+        };
+
         mkHevm =
           pkgs: hs:
           pkgs.lib.pipe
-            (hs.callCabal2nix "hevm" (pkgs.fetchFromGitHub {
-              owner = "argotorg";
-              repo = "hevm";
-              rev = hevmRev;
-              sha256 = "sha256-8Ebk0OavdL3PGYSmGorbnd3DoL0AYb9RyptQhX20SZA=";
-            }) { inherit (pkgs) secp256k1; })
+            (hs.callCabal2nix "hevm" hevmSource { inherit (pkgs) secp256k1; })
             (
               [
-                # crypton 1.1 uses ram's ByteArray class for digests.
-                (drv: pkgs.haskell.lib.overrideCabal drv (old: {
-                  patches = (old.patches or [ ]) ++ [ ./nix/hevm-crypton-1.1.patch ];
-                  libraryHaskellDepends = old.libraryHaskellDepends ++ [ hs.ram ];
-                }))
-                # The remaining Cabal upper bounds predate newer nixpkgs.
-                pkgs.haskell.lib.doJailbreak
                 pkgs.haskell.lib.compose.dontCheck
                 (pkgs.haskell.lib.compose.appendConfigureFlag "--enable-optimization=2")
               ]
@@ -211,16 +208,15 @@
             rm -rf $out/**/*.dylib
           '';
 
-      in {
+      in
+      if windows then {
+        packages = import ./nix/windows.nix { inherit pkgs hspkgs hevmRev; };
+      } else {
         packages = {
           inherit (hs) echidna;
           default = hs.echidna;
           echidna-redistributable = echidnaRedistributable;
         };
-
-        windowsPackages = pkgs.lib.optionalAttrs (system == "x86_64-linux") (import ./nix/windows.nix {
-          inherit pkgs hspkgs hevmRev;
-        });
 
         devShells = with pkgs; {
           default = hs.shellFor {
@@ -254,15 +250,6 @@
             ];
           };
         };
-      };
-
-      linux = forSystem "x86_64-linux";
-    in
-    flake-utils.lib.eachSystem (flake-utils.lib.defaultSystems ++ [ "x86_64-windows" ]) (
-      system:
-      if system == "x86_64-windows" then
-        { packages = linux.windowsPackages; }
-      else
-        builtins.removeAttrs (if system == "x86_64-linux" then linux else forSystem system) [ "windowsPackages" ]
+      }
     );
 }
