@@ -33,7 +33,7 @@ import EVM.Solidity (Method(..), Mutability(..), SolcContract(..))
 import EVM.Solvers (SolverGroup)
 import EVM.SymExec (Postcondition, VeriOpts(..))
 import EVM.Types (Expr(..), Prop(..), VMResult(..), VMType(..), EType(End))
-import EVM.Types qualified (FrameState(..), VM(..))
+import EVM.Types qualified (CallEnvironment(..), FrameState(..), VM(..))
 
 import Echidna.ABI (encodeSigWithName)
 import Echidna.SymExec.Common (PartialsLogs, TxOrError(..), checkAssertions, checkFoundry, senderConstraints)
@@ -148,7 +148,7 @@ exploreStatefulMethods progress foundry methods tests depth vm conf veriOpts sol
     targets = [Inv.Target (LitAddr conf.solConf.contractAddr) "" (Sig m.name (map snd m.inputs)) | m <- methods]
     post initial result
       | foundry = EVM.Expr.simplifyProp $ foldr PAnd (PBool True)
-          [ POr (PNeg $ EVM.Expr.peq (selectorWord initial.state.calldata)
+          [ POr (PNeg $ EVM.Expr.peq (selectorWord initial.state.callEnv.calldata)
               (selectorWord $ ConcreteBuf $ selector method.methodSignature))
               (checkFoundry method.name initial result)
           | method <- methods ]
@@ -163,8 +163,16 @@ exploreStatefulMethods progress foundry methods tests depth vm conf veriOpts sol
       , Inv.valueTransfer = Inv.MintValue
       , Inv.allowNoCalls = not foundry
       }
-    options = Driver.ExplorationConfig targets (Inv.OneOf $ Set.toList conf.solConf.sender)
-      calls post False
+    options = Driver.ExplorationConfig
+      { Driver.targets = targets
+      , Driver.senders = Inv.OneOf $ Set.toList conf.solConf.sender
+      , Driver.callConfig = calls
+      , Driver.postcondition = post
+      -- Transition postconditions run before pruning. Separate invariant checks
+      -- start at depth one, so pruning a return to the unchecked initial state
+      -- could lose the first eligible call on which a property fails.
+      , Driver.pruneStates = null tests
+      }
     errors = map (SMTErrorFromResult . T.unpack)
     partials :: [Expr End] -> PartialsLogs
     partials leaves = [formatPartialDetailed Nothing Map.empty p | Partial _ _ p <- leaves]

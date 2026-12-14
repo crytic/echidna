@@ -28,7 +28,7 @@ import EVM.Solvers (Solver(Bitwuzla), withSolvers)
 import EVM.SymExec (IterConfig(..), LoopHeuristic(StackBased), VeriOpts(..))
 import EVM.Types (VM, VMType(..))
 
-import Common (loadSolTests, solcV, testConfig, withSolcVersion)
+import Common (loadSolTests, runContract, solcV, testConfig, withSolcVersion)
 import Echidna.ABI (emptyDict)
 import Echidna.Agent (runAgent)
 import Echidna.Config (adjustForVerificationMode)
@@ -42,9 +42,9 @@ import Echidna.Types.Agent (Agent(..))
 import Echidna.Types.Campaign (CampaignConf(..), initialWorkerState)
 import Echidna.Types.Config (EConfig(..), Env(..))
 import Echidna.Types.Solidity (Filter(..), SolConf(..))
-import Echidna.Types.Test (EchidnaTest(..), TestConf(..), TestState(Unsolvable), TestType(..), TestValue(BoolValue), didFail, isOpen, isVerified)
+import Echidna.Types.Test (EchidnaTest(..), TestConf(..), TestState(Unsolvable), TestType(..), TestValue(BoolValue), assertionTest, didFail, isOpen, isVerified)
 import Echidna.Types.Tx (Tx(..), TxCall(..), TxConf(..))
-import Echidna.Types.Worker (CampaignEvent(..), WorkerEvent(..))
+import Echidna.Types.Worker (CampaignEvent(..), WorkerEvent(..), WorkerType(SymbolicWorker))
 import Echidna.UI.Report (ppTS)
 
 invariantTests :: TestTree
@@ -52,6 +52,10 @@ invariantTests = testGroup "Native invariant integration"
   [ solidityCase "one call cannot falsify the properties" $ do
       (_, _, _, txs) <- experiment 1
       txs @?= []
+  , dedupCase "native property is checked after a no-op" "property" "NativeDedup"
+      (PropertyTest "echidna_after_call")
+  , dedupCase "successful testFail call is detected before pruning" "verification" "FoundryDedup"
+      (assertionTest True ("testFail_noop", []))
   , solidityCase "configured two-call search yields replayable native counterexamples" $ do
       (vm, env, properties, sequences) <- experiment 2
       length sequences @?= 2
@@ -125,6 +129,17 @@ invariantTests = testGroup "Native invariant integration"
   , solidityCase "verification bounds include the failing call and preserve bounded result status" boundedVerification
   ]
   where
+    dedupCase label mode contract check = solidityCase label $ do
+      let cfg = testConfig
+            { solConf = testConfig.solConf { testMode = mode, disableSlither = True
+                                           , sender = Set.singleton 0x10000, deployer = 0x10000 }
+            , campaignConf = testConfig.campaignConf { workers = Just 0, symExec = True
+                                                     , symExecSeqLen = 2, shrinkLimit = 0 }
+            , txConf = testConfig.txConf { maxValue = 0, maxTimeDelay = 0, maxBlockDelay = 0 }
+            }
+      (env, _) <- runContract "symbolic/invariant-dedup.sol" (Just contract) cfg SymbolicWorker
+      tests <- traverse readIORef env.testRefs
+      map (.testType) (filter didFail tests) @?= [check cfg.solConf.contractAddr]
     solidityCase name = testCase name . withSolcVersion (Just (>= solcV (0,6,9)))
 
 experiment :: Int -> IO (VM Concrete, Env, [TestType], [[Tx]])
