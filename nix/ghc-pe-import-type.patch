@@ -1,0 +1,12 @@
+diff --git a/rts/linker/PEi386.c b/rts/linker/PEi386.c
+--- a/rts/linker/PEi386.c
++++ b/rts/linker/PEi386.c
+@@ -2374,6 +2374,7 @@ SymbolAddr *lookupSymbol_PEi386(SymbolName *lbl, ObjectCode *dependent, SymTyp
+         if (pinfo && pinfo->owner && isSymbolImport (pinfo->owner, lbl))
+         {
+             /* See Note [BFD import library].  */
+-            HINSTANCE dllInstance = (HINSTANCE)lookupDependentSymbol(pinfo->value, dependent, type);
++            /* Looking up the DLL handle must preserve the imported symbol's type. */
++            HINSTANCE dllInstance = (HINSTANCE)lookupDependentSymbol(pinfo->value, dependent, NULL);
+             if (!dllInstance && pinfo->value)
+                return pinfo->value;

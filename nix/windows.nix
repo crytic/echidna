@@ -60,9 +60,11 @@ let
   # stage0 libraries the native headers and libraries explicitly.
   basePackages = hspkgs cross;
   ghc = basePackages.ghc.overrideAttrs (old: {
-    # MinGW's 64-bit PC-relative COFF relocation is relative to the end of
-    # its 8-byte field. GHC 9.12.4's PE runtime linker omits that offset.
-    patches = (old.patches or [ ]) ++ [ ./ghc-pe-pc64.patch ];
+    # Fix PE runtime linking of PC64 and imported function types.
+    patches = (old.patches or [ ]) ++ [
+      ./ghc-pe-pc64.patch
+      ./ghc-pe-import-type.patch
+    ];
     hadrianFlags = old.hadrianFlags ++ [
       "stage0.ghci.cabal.configure.opts += --extra-include-dirs=${pkgs.libffi.dev}/include --extra-lib-dirs=${pkgs.libffi}/lib"
       "stage0.ghc-bignum.cabal.configure.opts += --extra-include-dirs=${pkgs.gmp.dev}/include --extra-lib-dirs=${pkgs.gmp}/lib"
