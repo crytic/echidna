@@ -163,8 +163,16 @@ exploreStatefulMethods progress foundry methods tests depth vm conf veriOpts sol
       , Inv.valueTransfer = Inv.MintValue
       , Inv.allowNoCalls = not foundry
       }
-    options = Driver.ExplorationConfig targets (Inv.OneOf $ Set.toList conf.solConf.sender)
-      calls post False
+    options = Driver.ExplorationConfig
+      { Driver.targets = targets
+      , Driver.senders = Inv.OneOf $ Set.toList conf.solConf.sender
+      , Driver.callConfig = calls
+      , Driver.postcondition = post
+      -- Transition postconditions run before pruning. Separate invariant checks
+      -- start at depth one, so pruning a return to the unchecked initial state
+      -- could lose the first eligible call on which a property fails.
+      , Driver.pruneStates = null tests
+      }
     errors = map (SMTErrorFromResult . T.unpack)
     partials :: [Expr End] -> PartialsLogs
     partials leaves = [formatPartialDetailed Nothing Map.empty p | Partial _ _ p <- leaves]
