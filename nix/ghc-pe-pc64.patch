@@ -1,0 +1,12 @@
+diff --git a/rts/linker/PEi386.c b/rts/linker/PEi386.c
+--- a/rts/linker/PEi386.c
++++ b/rts/linker/PEi386.c
+@@ -2181,7 +2181,7 @@
+                    uint64_t A;
+                    checkProddableBlock(&oc->proddables, pP, 8);
+                    A = *(uint64_t*)pP;
+-                   *(uint64_t *)pP = S + A - (intptr_t)pP;
++                   *(uint64_t *)pP = S + A - (intptr_t)pP - 8;
+                    break;
+                }
+             case 4: /* R_X86_64_PC32 (ELF constant 2) - IMAGE_REL_AMD64_REL32 (PE constant 4) */

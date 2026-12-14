@@ -26,9 +26,8 @@
       foundry,
       ...
     }:
-    flake-utils.lib.eachDefaultSystem (
-      system:
-      let
+    let
+      forSystem = system: let
         pkgs = import nixpkgs {
           inherit system;
           overlays = [
@@ -40,8 +39,31 @@
         # Select GHC for Echidna without changing the native build tools.
         hspkgs =
           ps:
-          ps.haskell.packages.ghc912.override {
+          ps.haskell.packages.ghc9124.override {
             overrides = hfinal: hprev: {
+              hevm = mkHevm ps hfinal;
+              echidna = mkEchidna ps hfinal;
+
+              # Cabal 3.18 requires a newer process than GHC 9.12 bundles.
+              cabal-install = ps.haskell.lib.unmarkBroken (hprev.cabal-install_3_16_1_0.overrideScope (cself: csuper: {
+                Cabal = cself.Cabal_3_16_1_0;
+                Cabal-syntax = cself.Cabal-syntax_3_16_1_0;
+                cabal-install-solver = csuper.cabal-install-solver_3_16_1_0.override {
+                  Cabal = cself.Cabal;
+                  Cabal-syntax = cself.Cabal-syntax;
+                };
+              }));
+
+              # GHC 9.12.4 panics while optimizing ghcide's Core.Shake.
+              ghcide = ps.haskell.lib.overrideCabal hprev.ghcide (old: {
+                configureFlags = (old.configureFlags or [ ]) ++ [ "--ghc-option=-O0" ];
+              });
+
+              # Avoid invalid interface unfoldings from this compiler in HLS.
+              hls-plugin-api = ps.haskell.lib.overrideCabal hprev.hls-plugin-api (old: {
+                configureFlags = (old.configureFlags or [ ]) ++ [ "--ghc-option=-O0" ];
+              });
+
               # GHC 9.12 changes the generated Core for three inspection tests
               # in optics 0.4.2.1. Keep the remaining tests enabled.
               optics = ps.haskell.lib.overrideCabal hprev.optics (old: {
@@ -50,66 +72,14 @@
                 ];
               });
 
-              # Bump tls to >= 2.2.2 for the fix in https://github.com/haskell-tls/hs-tls/pull/515.
-              # tls 2.2.2 needs the crypton-x509 1.8 line, which still builds against the
-              # crypton 1.0.x already in nixpkgs (the 1.9 line would force crypton >= 1.1 and a
-              # much wider cascade). Everything else it needs (crypton-asn1-*, crypton-pem,
-              # hpke, ech-config, time-hourglass) is already at a compatible version, and the
-              # rest of the package set rebuilds against these through the fixpoint.
-              tls = hfinal.callHackageDirect {
-                pkg = "tls";
-                ver = "2.2.2";
-                sha256 = "sha256-lbroDPZiOa2YH1jqEzxzNgBGcPZDP6WJEeD0odDgNqs=";
-              } { };
-              crypton-x509 = hfinal.callHackageDirect {
-                pkg = "crypton-x509";
-                ver = "1.8.0";
-                sha256 = "sha256-wxU8Ou52UCuCT2gbxqPKssteIVGUyg5WEbv1xRIyZTg=";
-              } { };
-              crypton-x509-store = hfinal.callHackageDirect {
-                pkg = "crypton-x509-store";
-                ver = "1.8.0";
-                sha256 = "sha256-U6DH5Ke3JXAzZuqxLM6mPKDxqj4HTf5kjoBXaerLOcc=";
-              } { };
-              crypton-x509-validation = hfinal.callHackageDirect {
-                pkg = "crypton-x509-validation";
-                ver = "1.8.0";
-                sha256 = "sha256-CyRqTUOcUzzVlQfTd3yylwDVtOaumBbBg9hMyvtcu7c=";
-              } { };
-
-              # Relax the `tls < 2.2` upper bounds of the other tls consumers in the set
-              # (crypton-connection pulled in by echidna; warp-tls/tls-session-manager pulled
-              # in by Hoogle in the dev shell). All compile fine against 2.2.2.
-              crypton-connection = ps.haskell.lib.doJailbreak hprev.crypton-connection;
-              warp-tls = ps.haskell.lib.doJailbreak hprev.warp-tls;
-              tls-session-manager = ps.haskell.lib.doJailbreak hprev.tls-session-manager;
-
-              # nixpkgs ships mcp-server 0.1.0.19, which answers a
-              # Streamable HTTP notification with `200 {}` and a
-              # server-stream GET with a discovery document. 0.2.0.1 is the
-              # release that follows the spec (202 with no body, and a real
-              # per-request SSE stream). It needs http-types >= 0.12.6 —
-              # only that version re-exports `hOrigin` from the umbrella
-              # `Network.HTTP.Types` module, which mcp-server imports
-              # unqualified — and http-types has to move for the whole set,
-              # since wai and warp exchange its `Status` type with
-              # mcp-server. Everything in the closure accepts 0.12.6.
-              http-types = hfinal.callHackageDirect {
-                pkg = "http-types";
-                ver = "0.12.6";
-                sha256 = "sha256-bGrVUTZnP1NFVwR0apgNLolKPW3cJdVW4jSBSlV7srg=";
-              } { };
-              mcp-server = hfinal.callHackageDirect {
-                pkg = "mcp-server";
-                ver = "0.2.0.1";
-                sha256 = "sha256-Pe0Jdfor8p5Iwj3oV2bNC5SpjHMqEwzMYUpqrvmgvP0=";
-              } { };
             };
           };
 
+        hs = hspkgs pkgs;
+
         withStaticInterpreter = import ./nix/static-interpreter.nix {
           inherit pkgs;
-          buildHaskellPackages = hspkgs pkgs;
+          buildHaskellPackages = hs;
           hostHaskellPackages = hspkgs pkgs.pkgsStatic;
         };
 
@@ -126,17 +96,26 @@
           (ncurses.override { enableStatic = true; })
         ];
 
-        hevm =
-          pkgs:
+        hevmRev = "affa3e63555f7a8a94582afd887b32a88977970f";
+
+        mkHevm =
+          pkgs: hs:
           pkgs.lib.pipe
-            ((hspkgs pkgs).callCabal2nix "hevm" (pkgs.fetchFromGitHub {
+            (hs.callCabal2nix "hevm" (pkgs.fetchFromGitHub {
               owner = "argotorg";
               repo = "hevm";
-              rev = "affa3e63555f7a8a94582afd887b32a88977970f";
+              rev = hevmRev;
               sha256 = "sha256-8Ebk0OavdL3PGYSmGorbnd3DoL0AYb9RyptQhX20SZA=";
-            }) { secp256k1 = pkgs.secp256k1; })
+            }) { inherit (pkgs) secp256k1; })
             (
               [
+                # crypton 1.1 uses ram's ByteArray class for digests.
+                (drv: pkgs.haskell.lib.overrideCabal drv (old: {
+                  patches = (old.patches or [ ]) ++ [ ./nix/hevm-crypton-1.1.patch ];
+                  libraryHaskellDepends = old.libraryHaskellDepends ++ [ hs.ram ];
+                }))
+                # The remaining Cabal upper bounds predate newer nixpkgs.
+                pkgs.haskell.lib.doJailbreak
                 pkgs.haskell.lib.compose.dontCheck
                 (pkgs.haskell.lib.compose.appendConfigureFlag "--enable-optimization=2")
               ]
@@ -147,10 +126,10 @@
               ]
             );
 
-        echidna =
-          pkgs:
+        mkEchidna =
+          pkgs: hs:
           with pkgs;
-          lib.pipe ((hspkgs pkgs).callCabal2nix "echidna" ./. { hevm = hevm pkgs; }) ([
+          lib.pipe (hs.callCabal2nix "echidna" ./. { inherit (hs) hevm; }) [
             # FIXME: figure out solc situation, it conflicts with the one from
             # solc-select that is installed with slither, disable tests in the meantime
             haskell.lib.compose.dontCheck
@@ -160,19 +139,19 @@
               solc
             ])
             (haskell.lib.compose.disableCabalFlag "static")
-          ]);
+          ];
 
         echidna-static =
           with pkgs;
           if stdenv.hostPlatform.isLinux then
-            lib.pipe (echidna pkgs.pkgsStatic) [
+            lib.pipe (hspkgs pkgs.pkgsStatic).echidna [
               # Match hevm's release build; profiling libraries are not needed.
               haskell.lib.compose.disableLibraryProfiling
               (haskell.lib.compose.enableCabalFlag "static")
               withStaticInterpreter
             ]
           else
-            lib.pipe (echidna pkgs) [
+            lib.pipe hs.echidna [
               (haskell.lib.compose.appendConfigureFlags (
                 map (drv: "--extra-lib-dirs=${stripDylib drv}/lib") dependencies-static-macos
               ))
@@ -232,17 +211,21 @@
             rm -rf $out/**/*.dylib
           '';
 
-      in
-      {
-        packages.echidna = echidna pkgs;
-        packages.default = echidna pkgs;
+      in {
+        packages = {
+          inherit (hs) echidna;
+          default = hs.echidna;
+          echidna-redistributable = echidnaRedistributable;
+        };
 
-        packages.echidna-redistributable = echidnaRedistributable;
+        windowsPackages = pkgs.lib.optionalAttrs (system == "x86_64-linux") (import ./nix/windows.nix {
+          inherit pkgs hspkgs hevmRev;
+        });
 
         devShells = with pkgs; {
-          default = (hspkgs pkgs).shellFor {
+          default = hs.shellFor {
             # Include test dependencies even though package builds skip the suite.
-            packages = _: [ (haskell.lib.doCheck (echidna pkgs)) ];
+            packages = ps: [ (haskell.lib.doCheck ps.echidna) ];
             shellHook = ''
               # Prefer the pinned compiler over Slither's solc-select wrapper.
               export PATH="${solc}/bin:$PATH"
@@ -253,16 +236,16 @@
               secp256k1
               solc
               slither-analyzer
-              (hspkgs pkgs).hlint
-              (hspkgs pkgs).cabal-install
-              (hspkgs pkgs).haskell-language-server
+              hs.hlint
+              hs.cabal-install
+              hs.haskell-language-server
             ];
             withHoogle = true;
           };
 
           fuzz = mkShell {
             packages = [
-              (echidna pkgs)
+              hs.echidna
               slither-analyzer
               foundry-bin
               bitwuzla
@@ -271,6 +254,15 @@
             ];
           };
         };
-      }
+      };
+
+      linux = forSystem "x86_64-linux";
+    in
+    flake-utils.lib.eachSystem (flake-utils.lib.defaultSystems ++ [ "x86_64-windows" ]) (
+      system:
+      if system == "x86_64-windows" then
+        { packages = linux.windowsPackages; }
+      else
+        builtins.removeAttrs (if system == "x86_64-linux" then linux else forSystem system) [ "windowsPackages" ]
     );
 }

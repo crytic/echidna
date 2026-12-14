@@ -16,6 +16,8 @@ jobs:
     name: Build ${{ matrix.name }} binary
     timeout-minutes: ${{ matrix.timeout || 30 }}
     runs-on: ${{ matrix.os }}
+    env:
+      NIX_SYSTEM: ${{ matrix.system }}
     permissions:
       contents: read
     outputs:
@@ -34,6 +36,12 @@ jobs:
             tuple: aarch64-linux
             system: aarch64-linux
             timeout: 180
+          - os: ubuntu-latest
+            name: Windows (x86_64)
+            tuple: x86_64-windows
+            system: x86_64-windows
+            binary: echidna.exe
+            timeout: 360
           - os: macos-15
             name: macOS (aarch64)
             tuple: aarch64-macos
@@ -43,6 +51,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # A cold MinGW GHC build needs more than the runner's 14 GB of free space.
+      - name: Free disk space for cross compilation
+        if: matrix.system == 'x86_64-windows' && runner.environment == 'github-hosted'
+        run: |
+          sudo rm -rf /usr/local/lib/android/sdk /usr/share/dotnet /opt/hostedtoolcache /usr/local/share/powershell
+          df -h /
 
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
@@ -58,7 +73,7 @@ jobs:
         id: version
         run: |
           if [[ "$GIT_REF" =~ ^refs/tags/v.* ]]; then
-            echo "version=$(echo "$GIT_REF" | sed 's#^refs/tags/v##')" >> "$GITHUB_OUTPUT"
+            echo "version=${GIT_REF#refs/tags/v}" >> "$GITHUB_OUTPUT"
           else
             echo "version=HEAD-$(echo "$GIT_SHA" | cut -c1-7)" >> "$GITHUB_OUTPUT"
           fi
@@ -66,16 +81,13 @@ jobs:
           GIT_REF: ${{ github.ref }}
           GIT_SHA: ${{ github.sha }}
 
-      - name: Build dynamic echidna
-        run: |
-          nix build .#echidna
+      - name: Build echidna
+        run: nix build ".#packages.${NIX_SYSTEM}.echidna"
 
       - name: Build redistributable echidna
         run: |
           nix build ".#packages.${NIX_SYSTEM}.echidna-redistributable" --out-link redistributable ${{ runner.debug == '1' && '-L' || '' }}
-          tar -czf "echidna-${{ steps.version.outputs.version }}-${{ matrix.tuple }}.tar.gz" -C ./redistributable/bin/ echidna
-        env:
-          NIX_SYSTEM: ${{ matrix.system }}
+          tar -czf "echidna-${{ steps.version.outputs.version }}-${{ matrix.tuple }}.tar.gz" -C ./redistributable/bin/ "${{ matrix.binary || 'echidna' }}"
 
       - name: Upload artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

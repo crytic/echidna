@@ -285,7 +285,7 @@ corresponding issue and the status ("wont fix", "on hold", "in review", "fixed")
 ### Precompiled binaries
 
 Before starting, make sure Slither is [installed](https://github.com/crytic/slither) (`pip3 install slither-analyzer --user`).
-If you want to quickly test Echidna in Linux or MacOS, we provide statically linked Linux binaries built on Ubuntu and mostly static MacOS binaries on our [releases page](https://github.com/crytic/echidna/releases). You can also grab the same type of binaries from our [CI pipeline](https://github.com/crytic/echidna/actions?query=workflow%3ACI+branch%3Amaster+event%3Apush), just click the commit to find binaries for Linux or MacOS.
+Download a static Linux binary, a mostly static macOS binary, or a standalone 64-bit Windows executable from the [releases page](https://github.com/crytic/echidna/releases) or the [Nix and release workflow](https://github.com/crytic/echidna/actions/workflows/release.yml).
 
 ### Homebrew (macOS / Linux)
 
@@ -390,6 +390,9 @@ to produce a fully static binary.
 ```sh
 $ nix build .#echidna-redistributable
 ```
+
+On x86_64 Linux, use `nix build .#packages.x86_64-windows.echidna` or
+`nix build .#packages.x86_64-windows.echidna-redistributable` to cross-compile for 64-bit Windows.
 
 Nix will automatically install all the dependencies required for development
 including `crytic-compile` and `solc`. A quick way to start developing Echidna:
