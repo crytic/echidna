@@ -38,7 +38,7 @@
           ];
         };
 
-        # Select GHC for Echidna without changing the native build tools.
+        # Match Stack. The locked nixpkgs ghc912 alias points to 9.12.5-rc4.
         hspkgs =
           ps:
           ps.haskell.packages.ghc9124.override {
@@ -46,15 +46,8 @@
               hevm = mkHevm ps hfinal;
               echidna = mkEchidna ps hfinal;
 
-              # Cabal 3.18 requires a newer process than GHC 9.12 bundles.
-              cabal-install = ps.haskell.lib.unmarkBroken (hprev.cabal-install_3_16_1_0.overrideScope (cself: csuper: {
-                Cabal = cself.Cabal_3_16_1_0;
-                Cabal-syntax = cself.Cabal-syntax_3_16_1_0;
-                cabal-install-solver = csuper.cabal-install-solver_3_16_1_0.override {
-                  Cabal = cself.Cabal;
-                  Cabal-syntax = cself.Cabal-syntax;
-                };
-              }));
+              # Match the Cabal library bundled with GHC 9.12.4.
+              cabal-install = hprev.cabal-install_3_14_2_0;
 
               # GHC 9.12.4 panics while optimizing ghcide's Core.Shake.
               ghcide = ps.haskell.lib.appendConfigureFlag hprev.ghcide "--ghc-option=-O0";

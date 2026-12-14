@@ -14,7 +14,7 @@ let
     crossSystem = lib.systems.examples.mingw-ucrt-x86_64;
     crossOverlays = [
       (
-        final: prev:
+        _: prev:
         let
           stdenv = prev.stdenvAdapters.makeStaticLibraries prev.stdenv;
         in
@@ -29,7 +29,7 @@ let
     ];
   };
   stdenv = cross.stdenvAdapters.makeStaticLibraries cross.stdenv;
-  inherit (cross) gmp libffi;
+  inherit (cross) gmp;
   secp256k1 = cross.secp256k1.override { inherit stdenv; };
   libff =
     (cross.libff.override {
@@ -58,7 +58,9 @@ let
 
   basePackages = hspkgs cross;
   ghc = basePackages.ghc.overrideAttrs (old: {
-    # Fix PE runtime linking of PC64 and imported function types.
+    # The PE linker used by Template Haskell must measure PC64 offsets
+    # from the end of the eight-byte field and preserve function types
+    # when looking up DLL handles for imported symbols.
     patches = (old.patches or [ ]) ++ [
       ./ghc-pe-pc64.patch
       ./ghc-pe-import-type.patch
@@ -83,26 +85,23 @@ let
   });
   base = basePackages.override { inherit ghc; };
 
-  iservSrc = pkgs.fetchFromGitHub {
-    owner = "stable-haskell";
-    repo = "iserv-proxy";
-    rev = "81ceb247a0d9a04827d25fd3bab3eddaea74f267";
-    hash = "sha256-r5BLoRwczv6a46oJdfnb/iSCyNUXEG+W/9xFbDu1PIU=";
-  };
-
   # Nixpkgs runs Template Haskell with iserv-proxy. Keep its
   # profiled interpreter available while skipping profiling for the app.
   hs = base.extend (
     self: super: {
-      iserv-proxy = overrideCabal base.iserv-proxy (old: {
+      iserv-proxy = overrideCabal base.iserv-proxy (_: {
         enableExternalInterpreter = false;
-        src = iservSrc;
+        # This revision exports the UCRT symbols required by MinGW-w64 14.
+        src = pkgs.fetchFromGitHub {
+          owner = "stable-haskell";
+          repo = "iserv-proxy";
+          rev = "81ceb247a0d9a04827d25fd3bab3eddaea74f267";
+          hash = "sha256-r5BLoRwczv6a46oJdfnb/iSCyNUXEG+W/9xFbDu1PIU=";
+        };
       });
       mkDerivation = args: super.mkDerivation (args // { enableLibraryProfiling = false; });
 
-      hevm = overrideCabal (super.hevm.override { inherit gmp libff secp256k1; }) (old: {
-        configureFlags = (old.configureFlags or [ ]) ++ [ "-fstatic-secp256k1" ];
-      });
+      hevm = enableCabalFlag (super.hevm.override { inherit gmp libff secp256k1; }) "static-secp256k1";
 
       # Read the coverage templates as UTF-8 regardless of the Windows code page.
       mustache = overrideCabal super.mustache (old: {
@@ -124,12 +123,7 @@ let
     }
   );
 
-  echidna = overrideCabal (enableCabalFlag hs.echidna "static") (old: {
-    configureFlags = (old.configureFlags or [ ]) ++ [
-      "--extra-lib-dirs=${libffi}/lib"
-      "--extra-lib-dirs=${gmp}/lib"
-    ];
-  });
+  echidna = enableCabalFlag hs.echidna "static";
 
   inherit (cross.stdenv.cc) bintools;
   objdump = "${bintools}/bin/${bintools.targetPrefix}objdump";
