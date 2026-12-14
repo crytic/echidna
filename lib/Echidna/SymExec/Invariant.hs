@@ -33,7 +33,7 @@ import EVM.Solidity (Method(..), Mutability(..), SolcContract(..))
 import EVM.Solvers (SolverGroup)
 import EVM.SymExec (Postcondition, VeriOpts(..))
 import EVM.Types (Expr(..), Prop(..), VMResult(..), VMType(..), EType(End))
-import EVM.Types qualified (FrameState(..), VM(..))
+import EVM.Types qualified (CallEnvironment(..), FrameState(..), VM(..))
 
 import Echidna.ABI (encodeSigWithName)
 import Echidna.SymExec.Common (PartialsLogs, TxOrError(..), checkAssertions, checkFoundry, senderConstraints)
@@ -148,7 +148,7 @@ exploreStatefulMethods progress foundry methods tests depth vm conf veriOpts sol
     targets = [Inv.Target (LitAddr conf.solConf.contractAddr) "" (Sig m.name (map snd m.inputs)) | m <- methods]
     post initial result
       | foundry = EVM.Expr.simplifyProp $ foldr PAnd (PBool True)
-          [ POr (PNeg $ EVM.Expr.peq (selectorWord initial.state.calldata)
+          [ POr (PNeg $ EVM.Expr.peq (selectorWord initial.state.callEnv.calldata)
               (selectorWord $ ConcreteBuf $ selector method.methodSignature))
               (checkFoundry method.name initial result)
           | method <- methods ]
