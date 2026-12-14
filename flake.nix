@@ -80,9 +80,11 @@
           hostHaskellPackages = hspkgs pkgs.pkgsStatic;
         };
 
-        # this is not perfect for development as it hardcodes solc to 0.5.7, test suite runs fine though
-        # 0.5.7 is not available on aarch64 darwin so alternatively pick 0.8.5
-        solc = solc-pkgs.mkDefault pkgs (pkgs.solc_0_5_7 or pkgs.solc_0_8_5);
+        # Prefer the existing test compilers. ARM binaries start at 0.8.5
+        # on macOS and 0.8.31 on Linux. Fall back to nixpkgs on other hosts.
+        solc = solc-pkgs.mkDefault pkgs (
+          pkgs.solc_0_5_7 or pkgs.solc_0_8_5 or pkgs.solc_0_8_31 or pkgs.solc
+        );
 
         dependencies-static-macos = with pkgs; [
           (gmp.override { withStatic = true; })
