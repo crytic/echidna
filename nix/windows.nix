@@ -137,8 +137,10 @@ in
 {
   inherit echidna;
 
-  # Ship just the executable and reject imports of non-system DLLs.
-  echidna-redistributable = pkgs.runCommand "echidna-${echidna.version}-windows" { } ''
+  # Ship just the executable. Reject Nix dependencies and non-system DLLs.
+  echidna-redistributable = pkgs.runCommand "echidna-${echidna.version}-windows" {
+    allowedReferences = [ ];
+  } ''
     set -o pipefail
     install -Dm755 ${echidna}/bin/echidna.exe "$out/bin/echidna.exe"
     cd "$out/bin"
