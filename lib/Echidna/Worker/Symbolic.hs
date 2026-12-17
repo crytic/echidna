@@ -4,7 +4,7 @@
 module Echidna.Worker.Symbolic (runSymWorker) where
 
 import Control.Concurrent (takeMVar)
-import Control.Monad (forM_, unless, void, when)
+import Control.Monad (forM, forM_, unless, void, when)
 import Control.Monad.Catch (MonadThrow)
 import Control.Monad.Random.Strict (evalRandT)
 import Control.Monad.Reader (MonadReader, asks, liftIO)
@@ -12,6 +12,7 @@ import Control.Monad.State.Strict (MonadIO, StateT, modify', runStateT)
 import Control.Monad.Trans (lift)
 import Data.Foldable (foldlM)
 import Data.IORef (readIORef)
+import Data.List (intercalate)
 import Data.List.NonEmpty qualified as NEList
 import Data.Map qualified as Map
 import Data.Text (Text, unpack)
@@ -38,7 +39,7 @@ import Echidna.Types.Config
 import Echidna.Types.Random (rElem)
 import Echidna.Types.Solidity (SolConf(..))
 import Echidna.Types.Test
-import Echidna.Types.Tx (Tx(..), TxCall(SolCall))
+import Echidna.Types.Tx (CheatcodeInputs(..), Tx(..), TxCall(SolCall))
 import Echidna.Types.Worker
 import Echidna.Worker (listenerLoop, pushWorkerEvent)
 import Echidna.Worker.Sequence (callseq)
@@ -207,7 +208,20 @@ runSymWorker callback onReady vm dict workerId initialCorpus name = do
     lift callback
     -- Replay from the deployment state so coverage and failures retain the
     -- concrete prefix as well as the symbolic suffix.
-    newCoverage <- or <$> mapM (\symTx -> snd <$> callseq vm (prefix <> symTx) False) txs
+    newCoverage <- fmap or $ forM txs $ \suffix -> do
+      forM_ [inputs | tx <- suffix, Just inputs <- [tx.cheatcodeInputs]] $ \inputs -> do
+        forM_ (Map.toList inputs.storageSlots) $ \(addr, slots) -> do
+          let deployed = case Map.lookup (LitAddr addr) vm.env.contracts of
+                Just c | ConcreteStore values <- c.storage -> values
+                _ -> Map.empty
+              changes = ["slot " <> show k <> " = " <> show (toInteger v)
+                        | (k, v) <- Map.toList slots, Map.findWithDefault 0 k deployed /= v]
+          unless (null changes) $ pushWorkerEvent $ SymExecLog $
+            "Counterexample storage of " <> show addr <> ": " <> intercalate ", " changes
+        unless (Map.null inputs.randomWords) $ pushWorkerEvent $ SymExecLog $
+          "Counterexample randomUint values: " <> intercalate ", "
+            ["randomUint-" <> show i <> " = " <> show (toInteger v) | (i, v) <- Map.toAscList inputs.randomWords]
+      snd <$> callseq vm (prefix <> suffix) False
     let label = unpack (searchName search)
         incomplete = not (null errors) || not (null partials)
         -- A solver counterexample prevents verification even if concrete

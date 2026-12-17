@@ -91,3 +91,25 @@ contract NativeRevertVerification {
         revert("not an assertion");
     }
 }
+
+interface ReplayVm {
+    function setArbitraryStorage(address target) external;
+    function randomUint(uint256 low, uint256 high) external returns (uint256);
+}
+
+contract FoundryCheatcodeReplay {
+    bool public constant IS_TEST = true;
+    uint256 private stored = 7;
+    uint256 private unchanged = 99;
+
+    function test_model() public {
+        ReplayVm vm = ReplayVm(address(uint160(uint256(keccak256("hevm cheat code")))));
+        vm.setArbitraryStorage(address(this));
+        uint256 first;
+        for (uint256 i = 0; i < 10; ++i) {
+            uint256 draw = vm.randomUint(10, 20);
+            if (i == 2) first = draw;
+        }
+        assert(stored != 42 || unchanged != 99 || first != 17 || vm.randomUint(10, 20) != 19);
+    }
+}

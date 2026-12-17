@@ -8,12 +8,14 @@ module Echidna.Types.Tx where
 
 import Control.Applicative ((<|>))
 import Control.DeepSeq (NFData(..))
-import Data.Aeson (FromJSON, ToJSON, parseJSON, toJSON, object, withObject, (.=), (.:))
+import Data.Aeson (FromJSON, ToJSON, parseJSON, toJSON, object, withObject, (.=), (.:), (.:?))
 import Data.Aeson.TH (deriveJSON, defaultOptions)
 import Data.Aeson.Types (Parser)
 import Data.ByteString (ByteString)
 import Data.DoubleWord (Word256, Word128, Int256, Int128, Word160)
 import Data.Hashable (Hashable(..))
+import Data.Map.Strict (Map)
+import Data.Maybe (isNothing)
 import Data.Text (Text)
 import Data.Vector (Vector, toList)
 import Data.Word (Word64)
@@ -55,6 +57,13 @@ initialTimestamp = 1524785992 -- Thu Apr 26 23:39:52 UTC 2018
 initialBlockNumber :: W256
 initialBlockNumber = 4370000  -- Initial byzantium block
 
+-- | Inputs consumed by hevm's test cheatcodes from this point in a sequence.
+data CheatcodeInputs = CheatcodeInputs
+  { storageSlots :: Map Addr (Map W256 W256)
+  , randomWords :: Map Int W256
+  } deriving stock (Eq, Ord, Show, Generic)
+    deriving anyclass (Hashable, NFData, FromJSON, ToJSON)
+
 -- | A transaction is either a @CREATE@ or a regular call with an origin, destination, and value.
 -- Note: I currently don't model nonces or signatures here.
 data Tx = Tx
@@ -65,6 +74,7 @@ data Tx = Tx
   , gasprice :: !W256      -- ^ Gas price
   , value :: !W256         -- ^ Value
   , delay :: !(W256, W256) -- ^ (Time, # of blocks since last call)
+  , cheatcodeInputs :: !(Maybe CheatcodeInputs)
   } deriving (Eq, Ord, Show, Generic)
 
 instance Hashable a => Hashable (Vector a) where
@@ -94,7 +104,7 @@ instance NFData FunctionSelector where
   rnf (FunctionSelector w) = rnf w
 
 instance ToJSON Tx where
-  toJSON Tx{..} = object
+  toJSON Tx{..} = object $
     [ "call" .= call
     , "src" .= src
     , "dst" .= dst
@@ -102,7 +112,7 @@ instance ToJSON Tx where
     , "gasprice" .= gasprice
     , "value" .= value
     , "delay" .= delay
-    ]
+    ] <> maybe [] (\inputs -> ["cheatcodeInputs" .= inputs]) cheatcodeInputs
 
 instance FromJSON Tx where
   -- For compatibility we try to parse the old corpus format. Will be removed
@@ -117,6 +127,7 @@ instance FromJSON Tx where
          <*> o .: "gasprice"
          <*> o .: "value"
          <*> o .: "delay"
+         <*> o .:? "cheatcodeInputs"
     legacyParseTx o =
       Tx <$> o .: "_call"
          <*> o .: "_src"
@@ -127,6 +138,7 @@ instance FromJSON Tx where
          <*> o .: "_gasprice'"
          <*> o .: "_value"
          <*> o .: "_delay"
+         <*> pure Nothing
 
 basicTx :: Text         -- | Function name
         -> [AbiValue]   -- | Function args
@@ -146,7 +158,7 @@ basicTxWithValue
   -> W256         -- ^ Value
   -> (W256, W256) -- ^ Block increment
   -> Tx
-basicTxWithValue f a s d g = Tx (SolCall (f, a)) s d g 0
+basicTxWithValue f a s d g v dt = Tx (SolCall (f, a)) s d g 0 v dt Nothing
 
 createTx
   :: ByteString   -- ^ Constructor bytecode
@@ -165,7 +177,7 @@ createTxWithValue
   -> W256         -- ^ Value
   -> (W256, W256) -- ^ Block increment
   -> Tx
-createTxWithValue bc s d g = Tx (SolCreate bc) s d g 0
+createTxWithValue bc s d g v dt = Tx (SolCreate bc) s d g 0 v dt Nothing
 
 data TxResult
   = ReturnTrue
@@ -223,14 +235,14 @@ hasReverted vm = let r = vm.result in
     _                    -> True
 
 isUselessNoCall :: Tx -> Bool
-isUselessNoCall tx = tx.call == NoCall && tx.delay == (0, 0)
+isUselessNoCall tx = tx.call == NoCall && tx.delay == (0, 0) && isNothing tx.cheatcodeInputs
 
 catNoCalls :: [Tx] -> [Tx]
 catNoCalls [] = []
 catNoCalls [tx] = [tx]
 catNoCalls (tx1:tx2:xs) =
     case (tx1.call, tx2.call) of
-      (NoCall, NoCall) -> catNoCalls (nc:xs)
+      (NoCall, NoCall) | isNothing tx2.cheatcodeInputs -> catNoCalls (nc:xs)
       _                -> tx1 : catNoCalls (tx2:xs)
   where nc = tx1 { delay = (fst tx1.delay + fst tx2.delay, snd tx1.delay + snd tx2.delay) }
 
@@ -267,5 +279,5 @@ getResult = \case
   VMFailure AssumeCheatFailed             -> ErrorAssumeCheatFailed
 
 makeSingleTx :: Addr -> Addr -> W256 -> TxCall -> [Tx]
-makeSingleTx a d v (SolCall c) = [Tx (SolCall c) a d maxGasPerBlock 0 v (0, 0)]
+makeSingleTx a d v (SolCall c) = [Tx (SolCall c) a d maxGasPerBlock 0 v (0, 0) Nothing]
 makeSingleTx _ _ _ _           = error "invalid usage of makeSingleTx"

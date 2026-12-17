@@ -24,7 +24,7 @@ import Echidna.Types.Config (Env(..))
 import Echidna.Types.Coverage (CoverageInfo, mergeCoverageMaps)
 import Echidna.Types.Test (EchidnaTest(..))
 import Echidna.Types.Test qualified as T
-import Echidna.Types.Tx (Tx(..), TxCall(..), TxResult)
+import Echidna.Types.Tx (CheatcodeInputs, Tx(..), TxCall(..), TxResult)
 
 data Campaign = Campaign
   { _success :: Bool
@@ -90,17 +90,18 @@ data Transaction = Transaction
   , gas :: String
   , gasprice :: String
   , value :: String
+  , cheatcodeInputs :: Maybe CheatcodeInputs
   }
 
 instance ToJSON Transaction where
-  toJSON Transaction{..} = object
+  toJSON Transaction{..} = object $
     [ "contract" .= contract
     , "function" .= function
     , "arguments" .= arguments
     , "gas" .= gas
     , "gasprice" .= gasprice
     , "value" .= value
-    ]
+    ] <> maybe [] (\inputs -> ["cheatcodeInputs" .= inputs]) cheatcodeInputs
 
 -- | Encode an 'AbiValue' as JSON. Integers, addresses, bools and functions keep
 -- their textual rendering ('ppAbiValue') as a JSON string. @bytes@ and @bytesN@
@@ -168,6 +169,7 @@ mapTest dappInfo test =
       , arguments = args
       , gas = Prelude.show tx.gas
       , gasprice = Prelude.show tx.gasprice
+      , cheatcodeInputs = tx.cheatcodeInputs
       , value = Prelude.show tx.value
       }
 
