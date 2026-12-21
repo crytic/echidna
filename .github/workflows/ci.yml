@@ -268,8 +268,8 @@ jobs:
       - name: Install dependencies
         shell: bash
         run: |
-          .github/scripts/install-solc.sh
           .github/scripts/install-crytic-compile.sh
+          solc-select use "$SOLC_VER" --always-install
           .github/scripts/install-z3.sh
           .github/scripts/install-bitwuzla.sh
         env:
@@ -289,7 +289,6 @@ jobs:
       - name: Test
         run: |
           export PATH="$PATH:$HOME/.local/bin:$HOME/.foundry/bin"
-          solc-select use ${{ matrix.solc }}
           chmod +x echidna-testsuite*
           for test_suite in ./echidna-testsuite*; do
             "$test_suite"
