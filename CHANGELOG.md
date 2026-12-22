@@ -1,5 +1,6 @@
 ## Unreleased
 
+* In optimization mode, `symExec: true` searches for transaction sequences that improve each signed `int256` objective and confirms the score by concrete replay.
 * Updated hevm to `503f6c76` with fixes for tuple ABI signatures and contract creation, improved symbolic arithmetic and array inputs, faster concrete execution, and lower memory use during symbolic exploration and SMT encoding.
 * Verification reports an error instead of a false proof when a method's minimum ABI calldata size exceeds the symbolic buffer limit
 * Function selectors of the compiled contracts are computed once, instead of hashing the signature again for every generated transaction

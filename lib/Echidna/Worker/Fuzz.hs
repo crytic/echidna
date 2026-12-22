@@ -4,13 +4,13 @@
 module Echidna.Worker.Fuzz (runFuzzWorker) where
 
 import Control.Concurrent.STM (atomically, dupTChan)
-import Control.Monad (forM_, replicateM, void)
+import Control.Monad (replicateM, void)
 import Control.Monad.Catch (MonadThrow)
 import Control.Monad.Random.Strict (MonadRandom, evalRandT, getRandom)
 import Control.Monad.Reader (MonadReader, ask, asks, liftIO)
 import Control.Monad.State.Strict (MonadIO, MonadState, StateT, gets, runStateT)
 import Control.Monad.Trans (lift)
-import Data.IORef (atomicModifyIORef', readIORef)
+import Data.IORef (readIORef)
 import Data.List.NonEmpty qualified as NE
 import Data.Map (Map)
 import System.Random (mkStdGen)
@@ -21,12 +21,12 @@ import Echidna.ABI
 import Echidna.Mutator.Corpus
 import Echidna.Orphans.Rand ()
 import Echidna.Shrink (isShrinkable, shrinkWorkerTests)
+import Echidna.Test.State (closeOptimizationTests)
 import Echidna.Transaction
 import Echidna.Types.Campaign
 import Echidna.Types.Config
 import Echidna.Types.Random (rElem)
 import Echidna.Types.Test
-import Echidna.Types.Test qualified as Test
 import Echidna.Types.Tx (Tx)
 import Echidna.Types.Worker
 import Echidna.Worker.Command (checkMessages)
@@ -73,17 +73,8 @@ runFuzzWorker callback onReady vm dict workerId initialCorpus testLimit = do
     checkMessages vm chan
     testRefs <- asks (.testRefs)
     tests <- liftIO $ traverse readIORef testRefs
-    CampaignConf{stopOnFail, shrinkLimit} <- asks (.cfg.campaignConf)
+    CampaignConf{stopOnFail, shrinkLimit, symExec} <- asks (.cfg.campaignConf)
     ncalls <- gets (.ncalls)
-
-    let
-      closeOptimizationTest test =
-        case test.testType of
-          OptimizationTest _ _ ->
-            test { Test.state = Large 0
-                 , workerId = Just workerId
-                 }
-          _ -> test
 
     if | stopOnFail && any isConclusiveFailure tests ->
          lift callback >> pure FastFailed
@@ -96,11 +87,9 @@ runFuzzWorker callback onReady vm dict workerId initialCorpus testLimit = do
        | (null tests || any isOpen tests) && ncalls < testLimit ->
          fuzz >> lift callback >> run chan
 
-       -- Test limit reached. Close any open optimization tests so they
-       -- enter the shrink loop above, same as other test types.
-       | ncalls >= testLimit && any (\t -> isOpen t && isOptimizationTest t) tests -> do
-         liftIO $ forM_ testRefs $ \testRef ->
-            atomicModifyIORef' testRef (\test -> (closeOptimizationTest test, ()))
+       -- The symbolic worker may still be solving for a better value.
+       | not symExec && ncalls >= testLimit && any (\t -> isOpen t && isOptimizationTest t) tests -> do
+         closeOptimizationTests workerId
          lift callback >> run chan
 
        -- no more work to do, exit

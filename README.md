@@ -79,6 +79,24 @@ function filters and `_no_symexec` exclusions apply at every depth. Increase the
 bound to search longer sequences without changing the contract; the search can
 grow exponentially. Reaching this bound does not prove a stateful invariant.
 
+In `optimization` mode, set `symExec: true` to search for a signed `int256`
+result above the best value seen for each objective. The worker starts from
+deployment, saved corpus sequences, and fuzzing sequences that improve coverage
+or a score. It replays candidates concretely and retries from the same starting
+state with the higher score, for up to ten rounds. A run reports the best
+reproducible value it found and cannot guarantee a global maximum.
+
+To try a two-call search without fuzzers on `tests/solidity/optimize/symbolic.sol`,
+use this configuration. The calls `step(41)` and `step(42)` raise `echidna_score`
+from −10 to 7.
+
+```yaml
+testMode: optimization
+symExec: true
+workers: 0
+symExecSeqLen: 2
+```
+
 Symbolic progress logs identify the current transaction depth, state position,
 function signature, caller and preceding call sequence. Completed depths report
 how many states were reached. While a call takes longer, a five-second heartbeat
