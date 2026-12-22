@@ -82,9 +82,12 @@ grow exponentially. Reaching this bound does not prove a stateful invariant.
 In `optimization` mode, set `symExec: true` to search for a signed `int256`
 result above the best value seen for each objective. The worker starts from
 deployment, saved corpus sequences, and fuzzing sequences that improve coverage
-or a score. It replays candidates concretely and retries from the same starting
-state with the higher score, for up to ten rounds. A run reports the best
-reproducible value it found and cannot guarantee a global maximum.
+or a score. For each objective it considers all models hevm already found at
+the first state with a possible improvement. It tries higher predicted scores
+first and skips lower ones once concrete replay confirms a better result.
+The worker retries from the same starting state with the higher score, for up
+to ten rounds. A run reports the best reproducible value it found and cannot
+guarantee a global maximum.
 
 To try a two-call search without fuzzers on `tests/solidity/optimize/symbolic.sol`,
 use this configuration. The calls `step(41)` and `step(42)` raise `echidna_score`

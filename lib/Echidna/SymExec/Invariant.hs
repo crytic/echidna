@@ -19,6 +19,7 @@ import Control.Monad (forM, void, when)
 import Data.DoubleWord (Int256)
 import Data.Functor ((<&>))
 import Data.Map qualified as Map
+import Data.Maybe (maybeToList)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 
@@ -32,7 +33,8 @@ import EVM.Invariant qualified as Inv
 import EVM.Invariant.Driver qualified as Driver
 import EVM.Solidity (Method(..), Mutability(..), SolcContract(..))
 import EVM.Solvers (SolverGroup)
-import EVM.SymExec (Postcondition, VeriOpts(..))
+import EVM.SymExec (Postcondition, VeriOpts(..), subModel)
+import EVM.Traversals (foldExpr)
 import EVM.Types (Expr(..), Prop(..), VMResult(..), VMType(..), EType(End))
 import EVM.Types qualified (CallEnvironment(..), FrameState(..), VM(..))
 
@@ -140,14 +142,18 @@ exploreStatefulMethods progress foundry methods tests depth vm conf veriOpts sol
   checked <- forM tests $ \(test, value) -> do
     result <- Driver.searchInvariant solvers fetcher veriOpts exploration
       (1, depth) (statefulCall conf test value)
-    txs <- case result.counterexample of
-      Nothing -> pure []
-      Just c -> do
-        let check = case test of AssertionTest {} -> [c.call]; _ -> []
-        pure <$> replay c.model (c.state.calls <> check)
+    let candidates = case test of
+          OptimizationTest{} -> result.counterexamples
+          _ -> maybeToList result.counterexample
+    txs <- forM candidates $ \c -> do
+      let check = case test of AssertionTest {} -> [c.call]; _ -> []
+          score = case (test, candidates) of
+            (OptimizationTest{}, _:_:_) -> (test,) <$> modelScore c
+            _ -> Nothing
+      replay score c.model (c.state.calls <> check)
     pure (txs <> errors result.issues, partials result.partials)
   (_, transitions) <- Driver.explorationStatus exploration
-  failures <- forM transitions.probes $ \probe -> replay probe.cex probe.state.calls
+  failures <- forM transitions.probes $ \probe -> replay Nothing probe.cex probe.state.calls
   pure $ (failures <> errors transitions.issues, partials transitions.partials) <> mconcat checked
   where
     fetcher = Fetch.oracle solvers (Just session) rpcInfo
@@ -183,13 +189,14 @@ exploreStatefulMethods progress foundry methods tests depth vm conf veriOpts sol
     errors = map (SMTErrorFromResult . T.unpack)
     partials :: [Expr End] -> PartialsLogs
     partials leaves = [formatPartialDetailed Nothing Map.empty p | Partial _ _ p <- leaves]
-    replay model sequenceCalls = Driver.concretizeCalls vm.block model sequenceCalls <&> \case
+    replay score model sequenceCalls = Driver.concretizeCalls vm.block model sequenceCalls <&> \case
       Left err -> SMTErrorFromResult err
-      Right concrete -> TxFromResult $ map (\case
-        call@Driver.ConcreteNoCall{} -> Tx NoCall 0 0 0 0 0 call.delay
-        call@Driver.ConcreteCall{} ->
-          let Sig name _ = call.sig
-          in (basicTx name call.arguments call.caller call.target conf.txConf.txGas call.delay) { Tx.value = call.value }) concrete
+      Right concrete -> TxFromResult (map transaction concrete) score
+    transaction = \case
+      call@Driver.ConcreteNoCall{} -> Tx NoCall 0 0 0 0 0 call.delay
+      call@Driver.ConcreteCall{} ->
+        let Sig name _ = call.sig
+        in (basicTx name call.arguments call.caller call.target conf.txConf.txGas call.delay) { Tx.value = call.value }
 
 statefulCall :: EConfig -> TestType -> TestValue -> Driver.Check
 statefulCall conf test value = case test of
@@ -207,6 +214,17 @@ statefulCall conf test value = case test of
     caller = SymAddr "test_caller"
     call name addr sender constraints gas = Driver.Check (Inv.Target (LitAddr addr) "" (Sig name []))
       sender (Just sender) gas (ConcreteBuf (selector $ name <> "()"), constraints)
+
+-- Ranking is optional. Bound the tree walk before substituting a model into
+-- a shared expression, and leave large or unresolved scores for replay.
+modelScore :: Driver.Counterexample -> Maybe Int256
+modelScore c = case c.leaf of
+  Success _ _ buf _ -> case EVM.Expr.readWord (Lit 0) buf of
+    Lit n -> Just (fromIntegral n)
+    word | null (drop 512 (foldExpr (const [()]) [] word))
+         , Right value <- subModel c.model word -> fromIntegral <$> EVM.Expr.maybeLitWordSimp value
+    _ -> Nothing
+  _ -> Nothing
 
 -- A counterexample is a successful int256 result strictly above the current best.
 checkOptimization :: Int256 -> Postcondition

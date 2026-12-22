@@ -10,11 +10,13 @@ import Control.Monad.Random.Strict (evalRandT)
 import Control.Monad.Reader (MonadReader, asks, liftIO)
 import Control.Monad.State.Strict (MonadIO, StateT, modify', runStateT)
 import Control.Monad.Trans (lift)
-import Data.Containers.ListUtils (nubOrd)
 import Data.Foldable (foldlM)
 import Data.IORef (readIORef)
+import Data.List (sortOn)
 import Data.List.NonEmpty qualified as NEList
 import Data.Map qualified as Map
+import Data.Ord (Down(..))
+import Data.Set qualified as Set
 import Data.Text (Text, unpack)
 import System.Random (mkStdGen)
 import UnliftIO.STM (atomically, dupTChan)
@@ -29,7 +31,7 @@ import Echidna.Orphans.Rand ()
 import Echidna.Shrink (isShrinkable, shrinkWorkerTests)
 import Echidna.Solidity (chooseContract)
 import Echidna.SymExec.Calldata (calldataSizeError)
-import Echidna.SymExec.Common (extractErrors, extractTxs)
+import Echidna.SymExec.Common (TxOrError(..), extractErrors, extractTxs)
 import Echidna.SymExec.Exploration (SearchMode(..), getRandomTargetMethod, getTargetMethodFromTx, isSuitableToVerifyMethod, runSearch)
 import Echidna.SymExec.Invariant (SymbolicSearch(..), invariantSearch, searchMethods, searchName)
 import Echidna.Test
@@ -223,6 +225,19 @@ runSymWorker callback onReady vm dict workerId initialCorpus name = do
         setAssertionTestState (Failed err) (unpack method.methodSignature)
         pushWorkerEvent $ SymExecError (show err)
 
+  -- Try higher model scores first. Keep lower candidates until replay
+  -- confirms a better score, and always try unranked symbolic returns.
+  replayOptimizations prefix results = do
+    let ranked = sortOn (Down . fmap snd . fst) [(score, txs) | TxFromResult txs score <- results]
+        replay acc@(seen, tests) (score, txs)
+          | Just (test, n) <- score, any (\t -> t.testType == test && t.value >= IntValue n) tests = pure acc
+          | Set.member txs seen = pure acc
+          | otherwise = do
+              void $ callseq vm (prefix <> txs) False
+              (Set.insert txs seen,) <$> readTests
+    before <- readTests
+    void $ foldlM replay (Set.empty, before) ranked
+
   runSymbolicSearch mode search initialVm prefix = do
     conf <- asks (.cfg)
     lift callback
@@ -232,16 +247,18 @@ runSymWorker callback onReady vm dict workerId initialCorpus name = do
     lift callback
 
     (symTxs, partials) <- liftIO $ takeMVar symTxsChan
-    -- One replay evaluates all objectives, even when several return the same sequence.
     let optimizing = isOptimizationMode conf.solConf.testMode
-        txs = if optimizing then nubOrd (extractTxs symTxs) else extractTxs symTxs
+        txs = extractTxs symTxs
         errors = extractErrors symTxs
 
     modify' (\ws -> ws { runningThreads = [] })
     lift callback
     -- Replay from the deployment state so coverage and failures retain the
     -- concrete prefix as well as the symbolic suffix.
-    newCoverage <- or <$> mapM (\symTx -> snd <$> callseq vm (prefix <> symTx) False) txs
+    if optimizing then replayOptimizations prefix symTxs else do
+      newCoverage <- or <$> mapM (\symTx -> snd <$> callseq vm (prefix <> symTx) False) txs
+      when (mode == Explore && not newCoverage) $
+        pushWorkerEvent $ SymExecLog "Symbolic execution finished with no new coverage."
     let label = unpack (searchName search)
         incomplete = not (null errors) || not (null partials)
         -- A solver counterexample prevents verification even if concrete
@@ -258,8 +275,6 @@ runSymWorker callback onReady vm dict workerId initialCorpus name = do
 
     forM_ errors $ \err -> pushWorkerEvent $ SymExecError ("Error solving " <> label <> ": " <> err)
     forM_ partials $ \partialLog -> pushWorkerEvent $ SymExecError ("Partial path while checking " <> label <> ": " <> unpack partialLog)
-    when (mode == Explore && not newCoverage && not optimizing) $
-      pushWorkerEvent $ SymExecLog "Symbolic execution finished with no new coverage."
     let scope = case search of
           BoundedVerification {} -> " (up to " <> show conf.campaignConf.symExecSeqLen <> " transactions)"
           _ -> ""
