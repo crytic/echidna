@@ -6,7 +6,7 @@ module Echidna.Worker.Fuzz (runFuzzWorker) where
 import Control.Concurrent.STM (atomically, dupTChan)
 import Control.Monad (replicateM, void)
 import Control.Monad.Catch (MonadThrow)
-import Control.Monad.Random.Strict (MonadRandom, evalRandT, getRandom)
+import Control.Monad.Random.Strict (MonadRandom, evalRandT, getRandom, getRandomR)
 import Control.Monad.Reader (MonadReader, ask, asks, liftIO)
 import Control.Monad.State.Strict (MonadIO, MonadState, StateT, gets, runStateT)
 import Control.Monad.Trans (lift)
@@ -21,11 +21,13 @@ import Echidna.ABI
 import Echidna.Mutator.Corpus
 import Echidna.Orphans.Rand ()
 import Echidna.Shrink (isShrinkable, shrinkWorkerTests)
+import Echidna.Test (isOptimizationMode)
 import Echidna.Test.State (closeOptimizationTests)
 import Echidna.Transaction
 import Echidna.Types.Campaign
 import Echidna.Types.Config
 import Echidna.Types.Random (rElem)
+import Echidna.Types.Solidity (SolConf(..))
 import Echidna.Types.Test
 import Echidna.Types.Tx (Tx)
 import Echidna.Types.Worker
@@ -85,7 +87,7 @@ runFuzzWorker callback onReady vm dict workerId initialCorpus testLimit = do
 
        -- no shrinking work, fuzz
        | (null tests || any isOpen tests) && ncalls < testLimit ->
-         fuzz >> lift callback >> run chan
+         fuzz tests >> lift callback >> run chan
 
        -- The symbolic worker may still be solving for a better value.
        | not symExec && ncalls >= testLimit && any (\t -> isOpen t && isOptimizationTest t) tests -> do
@@ -96,7 +98,11 @@ runFuzzWorker callback onReady vm dict workerId initialCorpus testLimit = do
        | otherwise ->
          lift callback >> pure TestLimitReached
 
-  fuzz = randseq vm.env.contracts >>= \txs -> fst <$> callseq vm txs False
+  fuzz tests = do
+    optimizing <- asks (isOptimizationMode . (.cfg.solConf.testMode))
+    let best = [txs | optimizing, t <- tests, isOptimizationTest t, Just txs <- [NE.nonEmpty t.reproducer]]
+    txs <- randseq vm.env.contracts best
+    void $ callseq vm txs False
 
   -- TODO: Shrinking only this worker's tests makes some workers run longer as
   -- they work less on their test limit portion during shrinking. We should move
@@ -109,11 +115,12 @@ runFuzzWorker callback onReady vm dict workerId initialCorpus testLimit = do
 randseq
   :: (MonadRandom m, MonadReader Env m, MonadState WorkerState m, MonadIO m)
   => Map (Expr 'EAddr) Contract
+  -> [NE.NonEmpty Tx]
   -> m [Tx]
-randseq deployedContracts = do
+randseq deployedContracts best = do
   prioritized <- gets (.prioritizedSequences)
   case NE.nonEmpty prioritized of
-    Nothing -> genStandardSeq deployedContracts
+    Nothing -> standard
     Just seqs -> do
       -- Pick one of the prioritized sequences, then use it only with the
       -- probability it was injected with.
@@ -121,7 +128,25 @@ randseq deployedContracts = do
       roll <- getRandom
       if roll <= prob
         then genPrioritizedSeq deployedContracts prototypes
-        else genStandardSeq deployedContracts
+        else standard
+  where
+    -- Sample current best sequences independently of the coverage corpus.
+    standard = case NE.nonEmpty best of
+      Nothing -> genStandardSeq deployedContracts
+      Just seeds -> do
+        reuse <- getRandom
+        if reuse then rElem seeds >>= extend else genStandardSeq deployedContracts
+
+    extend seed = do
+      env <- ask
+      let len = env.cfg.campaignConf.seqLen
+      prefix <- if len == 1
+        then mutator Mutation [NE.head seed]
+        else do
+          k <- getRandomR (1, min (len - 1) (NE.length seed))
+          pure $ NE.take k seed
+      fresh <- replicateM (len - length prefix) (genTx env.world deployedContracts)
+      pure (prefix <> fresh)
 
 -- | Generate a new sequence of transactions, either using the corpus or with
 -- randomly created transactions
@@ -136,9 +161,6 @@ genStandardSeq deployedContracts = do
   let
     mutConsts = env.cfg.campaignConf.mutConsts
     seqLen = env.cfg.campaignConf.seqLen
-
-  -- TODO: include reproducer when optimizing
-  --let rs = filter (not . null) $ map (.testReproducer) $ ca._tests
 
   -- Generate new random transactions
   randTxs <- replicateM seqLen (genTx world deployedContracts)

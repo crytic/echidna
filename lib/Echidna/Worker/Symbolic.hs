@@ -6,9 +6,9 @@ module Echidna.Worker.Symbolic (runSymWorker) where
 import Control.Concurrent (takeMVar)
 import Control.Monad (forM_, unless, void, when)
 import Control.Monad.Catch (MonadThrow)
-import Control.Monad.Random.Strict (evalRandT)
+import Control.Monad.Random.Strict (evalRandT, getRandomR)
 import Control.Monad.Reader (MonadReader, asks, liftIO)
-import Control.Monad.State.Strict (MonadIO, StateT, modify', runStateT)
+import Control.Monad.State.Strict (MonadIO, StateT, evalStateT, get, modify', put, runStateT)
 import Control.Monad.Trans (lift)
 import Data.Foldable (foldlM)
 import Data.IORef (readIORef)
@@ -65,11 +65,11 @@ runSymWorker callback onReady vm dict workerId initialCorpus name = do
   onReady
 
   flip runStateT initialState $
-    flip evalRandT (mkStdGen effectiveSeed) $ do -- unused but needed for callseq
+    flip evalRandT (mkStdGen effectiveSeed) $ do
       forM_ initialCorpus $ \(_, txs) -> explorePrefix True txs
       if isOptimizationMode cfg.solConf.testMode then do
         explorePrefix False []
-        listenerLoop optimizationEvent chan nworkers
+        evalStateT (listenerLoop optimizationEvent chan nworkers) (take recentLimit $ map snd initialCorpus)
         closeOptimizationTests workerId
         shrinkLoop cfg.campaignConf.shrinkLimit
         pure SymbolicExplorationDone
@@ -96,31 +96,63 @@ runSymWorker callback onReady vm dict workerId initialCorpus name = do
 
   readTests = asks (.testRefs) >>= liftIO . traverse readIORef
   explorationRounds = 10 :: Int
+  recentLimit = 10
 
   -- Replay even the empty prefix to establish the deployed objective values.
   explorePrefix replaying txs = do
     (start, _) <- callseq vm txs replaying
     conf <- asks (.cfg)
-    if isOptimizationMode conf.solConf.testMode then do
-      contract <- selectedContract
-      -- Tighten the bound only after concrete replay. Always start from the
-      -- same prefix, so another round cannot increase the symbolic depth.
-      let improve 0 _ = pure ()
-          improve n before = forM_ (invariantSearch conf contract before) $ \search -> do
-            symbolicSearch Explore search start txs
+    if isOptimizationMode conf.solConf.testMode
+      then optimize (Just start) txs
+      else symexecTx (Nothing, start, txs)
+
+  optimize end txs = do
+    conf <- asks (.cfg)
+    contract <- selectedContract
+    let improve budget start cut rest = do
+          before <- readTests
+          forM_ (invariantSearch conf contract before) $ \search -> do
+            symbolicSearch Explore search start (take cut txs)
             after <- readTests
-            when (map (.value) after /= map (.value) before) $ improve (n - 1) after
-      improve explorationRounds =<< readTests
-    else symexecTx (Nothing, start, txs)
+            -- Reserve one search for each remaining prefix.
+            if budget - 1 > length rest && map (.value) after /= map (.value) before
+              then improve (budget - 1) start cut rest
+              else visit (budget - 1) start cut rest
+
+        -- Reconstruct live prefixes in one forward pass. The fuzzer has
+        -- already checked their scores. Saved sequences also have an end VM.
+        visit _ _ _ [] = pure ()
+        visit budget current pos (cut:rest) = do
+          next <- case (rest, end) of
+            ([], Just final) -> pure final
+            _ -> foldlM (\v tx -> snd <$> execTx v tx) current (take (cut - pos) (drop pos txs))
+          improve budget next cut rest
+
+    -- Always try the full sequence and the state before its last call.
+    -- For longer sequences sample once in each half of the remaining prefix.
+    let n = length txs
+    cuts <- if n <= 4 then pure [min 1 n .. n] else do
+      let mid = (n - 2) `div` 2
+      early <- getRandomR (1, mid)
+      late <- getRandomR (mid + 1, n - 2)
+      pure [early, late, n - 1, n]
+    visit explorationRounds vm 0 cuts
+
+  -- Fuzzer replay, coverage and score events can carry the same sequence.
+  -- Keep a bounded list of inputs without retaining their VMs.
+  exploreRecent txs = do
+    recent <- get
+    unless (null txs || txs `elem` recent) $ do
+      put $ take recentLimit (txs : recent)
+      lift $ optimize Nothing txs
 
   -- Extending the symbolic worker's own results would bypass symExecSeqLen.
   optimizationEvent (_, WorkerEvent _ FuzzWorker (NewCoverage {transactions})) =
-    explorePrefix False transactions
+    exploreRecent transactions
   optimizationEvent (_, WorkerEvent _ FuzzWorker (TestOptimized test)) = do
-    tests <- readTests
+    tests <- lift readTests
     let current t = t.testType == test.testType && t.value == test.value
-    when (not (null test.reproducer) && any current tests) $
-      explorePrefix False test.reproducer
+    when (any current tests) $ exploreRecent test.reproducer
   optimizationEvent _ = pure ()
 
   -- We could pattern match on workerType here to ignore WorkerEvents from SymbolicWorkers,

@@ -1,19 +1,25 @@
 module Tests.Optimization (optimizationTests) where
 
 import Control.Monad (forM_)
-import Data.IORef (readIORef)
+import Data.IORef (newIORef, readIORef)
+import Data.Set qualified as Set
 import Test.Tasty (TestTree, testGroup)
-import Test.Tasty.HUnit (testCase, (@?=))
+import Test.Tasty.HUnit (assertBool, testCase, (@?=))
 
 import EVM.ABI (AbiValue(..))
 
 import Common (optimized, runContract, testConfig, testContract)
-import Echidna.Types.Campaign (CampaignConf(..), WorkerState(..))
+import Echidna (prepareContract)
+import Echidna.Agent (runAgent, runAgentWithReady)
+import Echidna.Solidity (compileContracts)
+import Echidna.Types.Agent (Agent(..))
+import Echidna.Types.Campaign (CampaignConf(..), WorkerState(..), initialWorkerState)
 import Echidna.Types.Config (EConfig(..), Env(..), OperationMode(..), OutputFormat(None), UIConf(..))
 import Echidna.Types.Solidity (SolConf(..))
 import Echidna.Types.Test (EchidnaTest(..), TestState(Large), TestType(..), TestValue(..))
-import Echidna.Types.Tx (Tx(..), TxCall(..), TxConf(..))
-import Echidna.Types.Worker (WorkerType(SymbolicWorker))
+import Echidna.Types.Tx (Tx(..), TxCall(..), TxConf(..), basicTx)
+import Echidna.Types.Worker (CampaignEvent(..), WorkerEvent(..), WorkerStopReason(..), WorkerType(..))
+import Echidna.Worker (pushCampaignEvent)
 
 optimizationTests :: TestTree
 optimizationTests = testGroup "Optimization-based Integration Testing"
@@ -32,9 +38,44 @@ optimizationTests = testGroup "Optimization-based Integration Testing"
       tests <- traverse readIORef env.testRefs
       [(t.value, map (.call) t.reproducer) | t <- tests]
         @?= [(IntValue 12, [SolCall ("set", [AbiUInt 256 12])])]
-      worker.ncalls @?= 1
+      worker.ncalls @?= 1,
+    testCase "symbolic optimization can replace a suffix after an intermediate score" $ do
+      let cfg = config 1 1
+      (vm, env, dict) <- loadPrefix cfg
+      ref <- newIORef initialWorkerState
+      let worker = SymbolicAgent 1 vm dict [] Nothing ref
+          publish event = pushCampaignEvent env (WorkerEvent 0 FuzzWorker event)
+          ready = do
+            publish NewCoverage { points = 1, numCodehashes = 1, corpusSize = 1
+                                , transactions = map (step cfg) [123456789, 0, 0] }
+            publish (WorkerStopped TestLimitReached)
+      _ <- runAgentWithReady ready worker env
+      [result] <- traverse readIORef env.testRefs
+      result.value @?= IntValue 3
+      map (.call) result.reproducer @?= [SolCall ("step", [AbiUInt 256 k]) | k <- [123456789, 42]],
+    testCase "optimization reuses a saved best sequence without coverage" $ do
+      let base = config 1 1
+          cfg = base { campaignConf = base.campaignConf { symExec = False, seqLen = 2, shrinkLimit = 0 } }
+      (vm, env, dict) <- loadPrefix cfg
+      ref <- newIORef initialWorkerState
+      let seed = step cfg 123456789
+      _ <- runAgent (FuzzerAgent 0 vm dict [("best", [seed])] 33 ref) env
+      [result] <- traverse readIORef env.testRefs
+      assertBool "the saved call was extended" (result.value >= IntValue 2)
+      take 1 result.reproducer @?= [seed]
+      readIORef env.corpusRef >>= (@?= Set.empty)
+      worker <- readIORef ref
+      worker.ncalls @?= 33
   ]
   where
+    loadPrefix cfg = do
+      let files = pure "optimize/prefix.sol"
+      build <- compileContracts cfg.solConf files
+      prepareContract cfg files build Nothing 1
+
+    step cfg key = basicTx "step" [AbiUInt 256 key] (Set.findMin cfg.solConf.sender)
+      cfg.solConf.contractAddr cfg.txConf.txGas (0, 0)
+
     config workers depth = testConfig
       { solConf = testConfig.solConf { testMode = "optimization", disableSlither = True }
       , campaignConf = testConfig.campaignConf
