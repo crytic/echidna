@@ -38,74 +38,18 @@
         };
 
         # Select GHC for Echidna without changing the native build tools.
-        hspkgs =
-          ps:
-          ps.haskell.packages.ghc912.override {
-            overrides = hfinal: hprev: {
-              # GHC 9.12 changes the generated Core for three inspection tests
-              # in optics 0.4.2.1. Keep the remaining tests enabled.
-              optics = ps.haskell.lib.overrideCabal hprev.optics (old: {
-                testFlags = (old.testFlags or [ ]) ++ [
-                  "--pattern=!/traverseOf_ (_Left % itraversed % _1 % ifolded)/ && !/iover (itraversed..itraversed)/ && !/iset (itraversed..)/"
-                ];
-              });
+        hspkgs = ps: ps.haskell.packages.ghc9124;
 
-              # Bump tls to >= 2.2.2 for the fix in https://github.com/haskell-tls/hs-tls/pull/515.
-              # tls 2.2.2 needs the crypton-x509 1.8 line, which still builds against the
-              # crypton 1.0.x already in nixpkgs (the 1.9 line would force crypton >= 1.1 and a
-              # much wider cascade). Everything else it needs (crypton-asn1-*, crypton-pem,
-              # hpke, ech-config, time-hourglass) is already at a compatible version, and the
-              # rest of the package set rebuilds against these through the fixpoint.
-              tls = hfinal.callHackageDirect {
-                pkg = "tls";
-                ver = "2.2.2";
-                sha256 = "sha256-lbroDPZiOa2YH1jqEzxzNgBGcPZDP6WJEeD0odDgNqs=";
-              } { };
-              crypton-x509 = hfinal.callHackageDirect {
-                pkg = "crypton-x509";
-                ver = "1.8.0";
-                sha256 = "sha256-wxU8Ou52UCuCT2gbxqPKssteIVGUyg5WEbv1xRIyZTg=";
-              } { };
-              crypton-x509-store = hfinal.callHackageDirect {
-                pkg = "crypton-x509-store";
-                ver = "1.8.0";
-                sha256 = "sha256-U6DH5Ke3JXAzZuqxLM6mPKDxqj4HTf5kjoBXaerLOcc=";
-              } { };
-              crypton-x509-validation = hfinal.callHackageDirect {
-                pkg = "crypton-x509-validation";
-                ver = "1.8.0";
-                sha256 = "sha256-CyRqTUOcUzzVlQfTd3yylwDVtOaumBbBg9hMyvtcu7c=";
-              } { };
-
-              # Relax the `tls < 2.2` upper bounds of the other tls consumers in the set
-              # (crypton-connection pulled in by echidna; warp-tls/tls-session-manager pulled
-              # in by Hoogle in the dev shell). All compile fine against 2.2.2.
-              crypton-connection = ps.haskell.lib.doJailbreak hprev.crypton-connection;
-              warp-tls = ps.haskell.lib.doJailbreak hprev.warp-tls;
-              tls-session-manager = ps.haskell.lib.doJailbreak hprev.tls-session-manager;
-
-              # nixpkgs ships mcp-server 0.1.0.19, which answers a
-              # Streamable HTTP notification with `200 {}` and a
-              # server-stream GET with a discovery document. 0.2.0.1 is the
-              # release that follows the spec (202 with no body, and a real
-              # per-request SSE stream). It needs http-types >= 0.12.6 —
-              # only that version re-exports `hOrigin` from the umbrella
-              # `Network.HTTP.Types` module, which mcp-server imports
-              # unqualified — and http-types has to move for the whole set,
-              # since wai and warp exchange its `Status` type with
-              # mcp-server. Everything in the closure accepts 0.12.6.
-              http-types = hfinal.callHackageDirect {
-                pkg = "http-types";
-                ver = "0.12.6";
-                sha256 = "sha256-bGrVUTZnP1NFVwR0apgNLolKPW3cJdVW4jSBSlV7srg=";
-              } { };
-              mcp-server = hfinal.callHackageDirect {
-                pkg = "mcp-server";
-                ver = "0.2.0.1";
-                sha256 = "sha256-Pe0Jdfor8p5Iwj3oV2bNC5SpjHMqEwzMYUpqrvmgvP0=";
-              } { };
-            };
+        devPackages = (hspkgs pkgs).override {
+          overrides = final: prev: {
+            # Keep Cabal and Hoogle compatible with GHC 9.12.4, as in hevm.
+            cabal-install = final.cabal-install_3_14_2_0;
+            # Profiling ghcide crashes GHC 9.12.4. Its consumers need matching builds.
+            ghcide = pkgs.haskell.lib.disableLibraryProfiling prev.ghcide;
+            hls-test-utils = pkgs.haskell.lib.disableLibraryProfiling prev.hls-test-utils;
+            haskell-language-server = pkgs.haskell.lib.disableLibraryProfiling prev.haskell-language-server;
           };
+        };
 
         withStaticInterpreter = import ./nix/static-interpreter.nix {
           inherit pkgs;
@@ -132,8 +76,8 @@
             ((hspkgs pkgs).callCabal2nix "hevm" (pkgs.fetchFromGitHub {
               owner = "argotorg";
               repo = "hevm";
-              rev = "503f6c764c427e71b7b8a1c2f460e5add84626fd";
-              sha256 = "sha256-TrlQHbtTLq1LbNY9tU3PDrfM+rmVXCMd/7VvF2wjcYc=";
+              rev = "1b230527198c79295b678cc1e9649a7ddb90c38b";
+              sha256 = "sha256-q9El3F7bhvYnK3SeFOvk5SUxqfeXPH/wcMo3n2FZZDE=";
             }) { secp256k1 = pkgs.secp256k1; })
             (
               [
@@ -240,7 +184,7 @@
         packages.echidna-redistributable = echidnaRedistributable;
 
         devShells = with pkgs; {
-          default = (hspkgs pkgs).shellFor {
+          default = devPackages.shellFor {
             # Include test dependencies even though package builds skip the suite.
             packages = _: [ (haskell.lib.doCheck (echidna pkgs)) ];
             shellHook = ''
@@ -253,9 +197,9 @@
               secp256k1
               solc
               slither-analyzer
-              (hspkgs pkgs).hlint
-              (hspkgs pkgs).cabal-install
-              (hspkgs pkgs).haskell-language-server
+              devPackages.hlint
+              devPackages.cabal-install
+              devPackages.haskell-language-server
             ];
             withHoogle = true;
           };
