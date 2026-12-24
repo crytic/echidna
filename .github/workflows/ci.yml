@@ -41,7 +41,7 @@ jobs:
         run: brew install automake
 
       - name: Get Packages (Windows)
-        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
         if: runner.os == 'Windows'
         id: msys2
         with:
@@ -64,7 +64,7 @@ jobs:
             openssl:p
 
       - name: Install Stack
-        uses: haskell-actions/setup@32491538473d282b03c60123adbd44def9677079 # v2.13.0
+        uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2.13.1
         id: stack
         if: matrix.container == ''
         with:
