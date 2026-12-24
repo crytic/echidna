@@ -5,7 +5,8 @@
 -- test with the worker that falsified it, or emitting worker events -- live
 -- next to their caller in 'Echidna.Worker.Sequence'.
 module Echidna.Test.State
-  ( findFailedTests
+  ( closeOptimizationTests
+  , findFailedTests
   , setAssertionTestState
   , updateTests
   ) where
@@ -13,11 +14,20 @@ module Echidna.Test.State
 import Control.Monad (forM_)
 import Control.Monad.IO.Class (MonadIO, liftIO)
 import Control.Monad.Reader (MonadReader, asks)
-import Data.IORef (readIORef, writeIORef)
+import Data.IORef (atomicModifyIORef', readIORef, writeIORef)
 
 import Echidna.Types.Config (Env(..))
 import Echidna.Types.Test
 import Echidna.Types.Test qualified as Test
+
+-- | Give one worker ownership of shrinking each open objective.
+closeOptimizationTests :: (MonadIO m, MonadReader Env m) => Int -> m ()
+closeOptimizationTests workerId = do
+  refs <- asks (.testRefs)
+  liftIO $ forM_ refs $ \ref -> atomicModifyIORef' ref $ \test ->
+    if isOpen test && isOptimizationTest test
+      then (test { Test.state = Large 0, workerId = Just workerId }, ())
+      else (test, ())
 
 -- | Update tests based on the return value from the given function.
 -- Nothing skips the update.

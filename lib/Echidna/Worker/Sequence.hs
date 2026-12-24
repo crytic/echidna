@@ -22,7 +22,7 @@ import Control.Monad.State.Strict
   (MonadIO, MonadState(..), StateT(..), gets, modify')
 import Data.Binary.Get (runGetOrFail)
 import Data.ByteString.Lazy qualified as LBS
-import Data.IORef (atomicModifyIORef')
+import Data.IORef (IORef, atomicModifyIORef', readIORef, writeIORef)
 import Data.List qualified as List
 import Data.Map (Map, (\\))
 import Data.Map qualified as Map
@@ -42,7 +42,6 @@ import Echidna.Events (extractEventValues)
 import Echidna.Exec
 import Echidna.SymExec.Symbolic (forceAddr)
 import Echidna.Test
-import Echidna.Test.State (updateTests)
 import Echidna.Types.Campaign
 import Echidna.Types.Config
 import Echidna.Types.Corpus (Corpus, corpusSize)
@@ -273,7 +272,8 @@ evalSeq vm0 execFunc = go vm0 [] where
   go vm executedSoFar toExecute = do
     -- NOTE: we do reverse here because we build up this list by prepending,
     -- see the last line of this function.
-    updateTests (updateOpenTest vm (reverse executedSoFar))
+    env <- ask
+    forM_ env.testRefs $ updateOpenTest vm (reverse executedSoFar)
     case toExecute of
       [] -> pure ([], vm)
       (tx:remainingTxs) -> do
@@ -293,9 +293,10 @@ updateOpenTest
   :: (MonadIO m, MonadThrow m, MonadRandom m, MonadReader Env m, MonadState WorkerState m)
   => VM Concrete -- ^ VM after applying potential reproducer
   -> [Tx] -- ^ potential reproducer
-  -> EchidnaTest
-  -> m (Maybe EchidnaTest)
-updateOpenTest vm reproducer test = do
+  -> IORef EchidnaTest
+  -> m ()
+updateOpenTest vm reproducer ref = do
+  test <- liftIO $ readIORef ref
   case test.state of
     Open -> do
       (testValue, vm') <- checkETest test vm
@@ -312,29 +313,23 @@ updateOpenTest vm reproducer test = do
           -- Publish a VM-free copy, forced strict so the event can't retain the
           -- VM through a thunk. testRefs keeps the full 'test'' for shrinking.
           let !vmFreeTest = test' { Test.vm = Nothing }
+          liftIO $ writeIORef ref test'
           pushWorkerEvent (TestFalsified vmFreeTest)
-          pure $ Just test'
 
-        IntValue value' | value' > value -> do
+        IntValue value' | IntValue value <- test.value, value' > value -> do
           let test' = test { reproducer
-                           , value = IntValue value'
+                           , value = testValue
                            , vm = Just vm
                            , result
                            }
-          -- VM-free copy, as in the TestFalsified case above.
-          let !vmFreeTest = test' { Test.vm = Nothing }
-          pushWorkerEvent (TestOptimized vmFreeTest)
-          pure $ Just test'
-          where
-          value =
-            case test.value of
-              IntValue x -> x
-              -- TODO: fix this with proper types
-              _ -> error "Invalid type of value for optimization"
+          -- Another worker may have improved the score during concrete replay.
+          improved <- liftIO $ atomicModifyIORef' ref $ \current ->
+            if isOpen current && current.value < testValue
+              then (test', True)
+              else (current, False)
+          when improved $ do
+            let !vmFreeTest = test' { Test.vm = Nothing }
+            pushWorkerEvent (TestOptimized vmFreeTest)
 
-        _ ->
-          -- no luck with fuzzing this time
-          pure Nothing
-    _ ->
-      -- not an open test, skip
-      pure Nothing
+        _ -> pure ()
+    _ -> pure ()

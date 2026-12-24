@@ -6,14 +6,17 @@ module Echidna.Worker.Symbolic (runSymWorker) where
 import Control.Concurrent (takeMVar)
 import Control.Monad (forM_, unless, void, when)
 import Control.Monad.Catch (MonadThrow)
-import Control.Monad.Random.Strict (evalRandT)
+import Control.Monad.Random.Strict (evalRandT, getRandomR)
 import Control.Monad.Reader (MonadReader, asks, liftIO)
-import Control.Monad.State.Strict (MonadIO, StateT, modify', runStateT)
+import Control.Monad.State.Strict (MonadIO, StateT, evalStateT, get, modify', put, runStateT)
 import Control.Monad.Trans (lift)
 import Data.Foldable (foldlM)
 import Data.IORef (readIORef)
+import Data.List (sortOn)
 import Data.List.NonEmpty qualified as NEList
 import Data.Map qualified as Map
+import Data.Ord (Down(..))
+import Data.Set qualified as Set
 import Data.Text (Text, unpack)
 import System.Random (mkStdGen)
 import UnliftIO.STM (atomically, dupTChan)
@@ -28,11 +31,11 @@ import Echidna.Orphans.Rand ()
 import Echidna.Shrink (isShrinkable, shrinkWorkerTests)
 import Echidna.Solidity (chooseContract)
 import Echidna.SymExec.Calldata (calldataSizeError)
-import Echidna.SymExec.Common (extractErrors, extractTxs)
+import Echidna.SymExec.Common (TxOrError(..), extractErrors, extractTxs)
 import Echidna.SymExec.Exploration (SearchMode(..), getRandomTargetMethod, getTargetMethodFromTx, isSuitableToVerifyMethod, runSearch)
 import Echidna.SymExec.Invariant (SymbolicSearch(..), invariantSearch, searchMethods, searchName)
 import Echidna.Test
-import Echidna.Test.State (findFailedTests, setAssertionTestState)
+import Echidna.Test.State (closeOptimizationTests, findFailedTests, setAssertionTestState)
 import Echidna.Types.Campaign
 import Echidna.Types.Config
 import Echidna.Types.Random (rElem)
@@ -62,11 +65,15 @@ runSymWorker callback onReady vm dict workerId initialCorpus name = do
   onReady
 
   flip runStateT initialState $
-    flip evalRandT (mkStdGen effectiveSeed) $ do -- unused but needed for callseq
-      forM_ initialCorpus $ \(_, txs) -> do
-        (endVm, _) <- callseq vm txs True
-        symexecTx (Nothing, endVm, txs)
-      if isVerificationMode cfg.solConf.testMode || nworkers == 0 then do
+    flip evalRandT (mkStdGen effectiveSeed) $ do
+      forM_ initialCorpus $ \(_, txs) -> explorePrefix True txs
+      if isOptimizationMode cfg.solConf.testMode then do
+        explorePrefix False []
+        evalStateT (listenerLoop optimizationEvent chan nworkers) (take recentLimit $ map snd initialCorpus)
+        closeOptimizationTests workerId
+        shrinkLoop cfg.campaignConf.shrinkLimit
+        pure SymbolicExplorationDone
+      else if isVerificationMode cfg.solConf.testMode || nworkers == 0 then do
         verifyMethods -- No arguments, everything is in this environment
         unless (isVerificationMode cfg.solConf.testMode) $ shrinkAndRandomlyExplore [] 0
         pure $ if isVerificationMode cfg.solConf.testMode then SymbolicVerificationDone else SymbolicExplorationDone
@@ -83,25 +90,88 @@ runSymWorker callback onReady vm dict workerId initialCorpus name = do
                        , genDict = dict { defSeed = effectiveSeed }
                        }
 
+  selectedContract = do
+    contracts <- asks (.dapp.solcByName)
+    chooseContract (Map.elems contracts) name
+
+  readTests = asks (.testRefs) >>= liftIO . traverse readIORef
+  explorationRounds = 10 :: Int
+  recentLimit = 10
+
+  -- Replay even the empty prefix to establish the deployed objective values.
+  explorePrefix replaying txs = do
+    (start, _) <- callseq vm txs replaying
+    conf <- asks (.cfg)
+    if isOptimizationMode conf.solConf.testMode
+      then optimize (Just start) txs
+      else symexecTx (Nothing, start, txs)
+
+  optimize end txs = do
+    conf <- asks (.cfg)
+    contract <- selectedContract
+    let improve budget start cut rest = do
+          before <- readTests
+          forM_ (invariantSearch conf contract before) $ \search -> do
+            symbolicSearch Explore search start (take cut txs)
+            after <- readTests
+            -- Reserve one search for each remaining prefix.
+            if budget - 1 > length rest && map (.value) after /= map (.value) before
+              then improve (budget - 1) start cut rest
+              else visit (budget - 1) start cut rest
+
+        -- Reconstruct live prefixes in one forward pass. The fuzzer has
+        -- already checked their scores. Saved sequences also have an end VM.
+        visit _ _ _ [] = pure ()
+        visit budget current pos (cut:rest) = do
+          next <- case (rest, end) of
+            ([], Just final) -> pure final
+            _ -> foldlM (\v tx -> snd <$> execTx v tx) current (take (cut - pos) (drop pos txs))
+          improve budget next cut rest
+
+    -- Always try the full sequence and the state before its last call.
+    -- For longer sequences sample once in each half of the remaining prefix.
+    let n = length txs
+    cuts <- if n <= 4 then pure [min 1 n .. n] else do
+      let mid = (n - 2) `div` 2
+      early <- getRandomR (1, mid)
+      late <- getRandomR (mid + 1, n - 2)
+      pure [early, late, n - 1, n]
+    visit explorationRounds vm 0 cuts
+
+  -- Fuzzer replay, coverage and score events can carry the same sequence.
+  -- Keep a bounded list of inputs without retaining their VMs.
+  exploreRecent txs = do
+    recent <- get
+    unless (null txs || txs `elem` recent) $ do
+      put $ take recentLimit (txs : recent)
+      lift $ optimize Nothing txs
+
+  -- Extending the symbolic worker's own results would bypass symExecSeqLen.
+  optimizationEvent (_, WorkerEvent _ FuzzWorker (NewCoverage {transactions})) =
+    exploreRecent transactions
+  optimizationEvent (_, WorkerEvent _ FuzzWorker (TestOptimized test)) = do
+    tests <- lift readTests
+    let current t = t.testType == test.testType && t.value == test.value
+    when (any current tests) $ exploreRecent test.reproducer
+  optimizationEvent _ = pure ()
+
   -- We could pattern match on workerType here to ignore WorkerEvents from SymbolicWorkers,
   -- but it may be useful to symexec on top of symexec results to produce multi-transaction
   -- chains where each transaction results in new coverage.
   listenerFunc (_, WorkerEvent _ _ (NewCoverage {transactions})) = do
     void $ callseq vm transactions False
     symexecTxs False transactions
-    shrinkAndRandomlyExplore transactions (10 :: Int)
+    shrinkAndRandomlyExplore transactions explorationRounds
   listenerFunc _ = pure ()
 
   shrinkAndRandomlyExplore _ 0 = do
-    testRefs <- asks (.testRefs)
-    tests <- liftIO $ traverse readIORef testRefs
+    tests <- readTests
     CampaignConf{shrinkLimit} <- asks (.cfg.campaignConf)
     when (any (isShrinkable shrinkLimit workerId) tests) $ shrinkLoop shrinkLimit
     shrinkWorkerTests workerId vm
 
   shrinkAndRandomlyExplore txs n = do
-    testRefs <- asks (.testRefs)
-    tests <- liftIO $ traverse readIORef testRefs
+    tests <- readTests
     CampaignConf{stopOnFail, shrinkLimit} <- asks (.cfg.campaignConf)
     if stopOnFail && any isConclusiveFailure tests then
       lift callback -- >> pure FastFailed
@@ -112,7 +182,7 @@ runSymWorker callback onReady vm dict workerId initialCorpus name = do
       symexecTxs False txs
       shrinkAndRandomlyExplore txs (n - 1)
 
-  shrinkLoop 0 = return ()
+  shrinkLoop n | n <= 0 = return ()
   shrinkLoop n = do
     lift callback
     shrinkWorkerTests workerId vm
@@ -146,10 +216,8 @@ runSymWorker callback onReady vm dict workerId initialCorpus name = do
 
   symexecTx (tx, vm', txsBase) = do
     conf <- asks (.cfg)
-    dapp <- asks (.dapp)
-    let cs = Map.elems dapp.solcByName
-    contract <- chooseContract cs name
-    tests <- asks (.testRefs) >>= liftIO . traverse readIORef
+    contract <- selectedContract
+    tests <- readTests
     case invariantSearch conf contract tests of
       Just search -> symbolicSearch Explore search vm' txsBase
       Nothing -> do
@@ -161,12 +229,10 @@ runSymWorker callback onReady vm dict workerId initialCorpus name = do
         forM_ method $ \m -> symbolicSearch Explore (SingleMethod m) vm' txsBase
 
   verifyMethods = do
-    dapp <- asks (.dapp)
-    let cs = Map.elems dapp.solcByName
-    contract <- chooseContract cs name
+    contract <- selectedContract
     let allMethods = contract.abiMap
     conf <- asks (.cfg)
-    tests <- asks (.testRefs) >>= liftIO . traverse readIORef
+    tests <- readTests
     let shared = invariantSearch conf contract tests
         searched = maybe [] searchMethods shared
     forM_ shared $ \search -> symbolicSearch Verify search vm []
@@ -191,6 +257,19 @@ runSymWorker callback onReady vm dict workerId initialCorpus name = do
         setAssertionTestState (Failed err) (unpack method.methodSignature)
         pushWorkerEvent $ SymExecError (show err)
 
+  -- Try higher model scores first. Keep lower candidates until replay
+  -- confirms a better score, and always try unranked symbolic returns.
+  replayOptimizations prefix results = do
+    let ranked = sortOn (Down . fmap snd . fst) [(score, txs) | TxFromResult txs score <- results]
+        replay acc@(seen, tests) (score, txs)
+          | Just (test, n) <- score, any (\t -> t.testType == test && t.value >= IntValue n) tests = pure acc
+          | Set.member txs seen = pure acc
+          | otherwise = do
+              void $ callseq vm (prefix <> txs) False
+              (Set.insert txs seen,) <$> readTests
+    before <- readTests
+    void $ foldlM replay (Set.empty, before) ranked
+
   runSymbolicSearch mode search initialVm prefix = do
     conf <- asks (.cfg)
     lift callback
@@ -200,14 +279,18 @@ runSymWorker callback onReady vm dict workerId initialCorpus name = do
     lift callback
 
     (symTxs, partials) <- liftIO $ takeMVar symTxsChan
-    let txs = extractTxs symTxs
-    let errors = extractErrors symTxs
+    let optimizing = isOptimizationMode conf.solConf.testMode
+        txs = extractTxs symTxs
+        errors = extractErrors symTxs
 
     modify' (\ws -> ws { runningThreads = [] })
     lift callback
     -- Replay from the deployment state so coverage and failures retain the
     -- concrete prefix as well as the symbolic suffix.
-    newCoverage <- or <$> mapM (\symTx -> snd <$> callseq vm (prefix <> symTx) False) txs
+    if optimizing then replayOptimizations prefix symTxs else do
+      newCoverage <- or <$> mapM (\symTx -> snd <$> callseq vm (prefix <> symTx) False) txs
+      when (mode == Explore && not newCoverage) $
+        pushWorkerEvent $ SymExecLog "Symbolic execution finished with no new coverage."
     let label = unpack (searchName search)
         incomplete = not (null errors) || not (null partials)
         -- A solver counterexample prevents verification even if concrete
@@ -224,8 +307,6 @@ runSymWorker callback onReady vm dict workerId initialCorpus name = do
 
     forM_ errors $ \err -> pushWorkerEvent $ SymExecError ("Error solving " <> label <> ": " <> err)
     forM_ partials $ \partialLog -> pushWorkerEvent $ SymExecError ("Partial path while checking " <> label <> ": " <> unpack partialLog)
-    when (mode == Explore && not newCoverage) $
-      pushWorkerEvent $ SymExecLog "Symbolic execution finished with no new coverage."
     let scope = case search of
           BoundedVerification {} -> " (up to " <> show conf.campaignConf.symExecSeqLen <> " transactions)"
           _ -> ""

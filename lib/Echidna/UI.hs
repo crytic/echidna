@@ -38,6 +38,7 @@ import Echidna.MCP (runMCPServer)
 import Echidna.Output.Corpus (saveCorpusEvent)
 import Echidna.Output.JSON qualified
 import Echidna.SourceAnalysis.Slither (isEmptySlitherInfo)
+import Echidna.Test.State (closeOptimizationTests)
 import Echidna.Types.Agent (Agent(..), workerTypeOf)
 import Echidna.Types.Campaign
 import Echidna.Types.Config
@@ -259,17 +260,17 @@ ui vm dict initialCorpus cliSelectedContract = do
     stateRef <- newIORef initialWorkerState
     readyVar <- newEmptyMVar
 
-    let fuzzerAgent corpus limit =
+    let fuzzerAgent corpus limit ref =
           FuzzerAgent { fuzzerId = workerId
                       , initialVm = vm
                       , initialDict = dict
                       , initialCorpus = corpus
                       , testLimit = limit
-                      , stateRef
+                      , stateRef = ref
                       }
 
         agent = case workerIDToType env.cfg.campaignConf workerId of
-          FuzzWorker -> fuzzerAgent corpusChunk testLimit
+          FuzzWorker -> fuzzerAgent corpusChunk testLimit stateRef
           SymbolicWorker ->
             SymbolicAgent { symbolicId = workerId
                           , initialVm = vm
@@ -293,15 +294,18 @@ ui vm dict initialCorpus cliSelectedContract = do
         ]
       void $ tryPutMVar readyVar ()
 
-      -- When a fuzz worker is interrupted by timeout, tests may not have
-      -- finished shrinking. Run a shrink-only pass outside the timeout using
-      -- the same agent (testLimit=0 means no fuzzing, only shrink).
+      -- Resume shrinking outside the timeout (testLimit=0 means shrink only).
       -- (See github.com/crytic/echidna/issues/839)
       case stopReason of
-        TimeLimitReached | workerType == FuzzWorker -> do
+        TimeLimitReached -> do
           tests <- traverse readIORef env.testRefs
-          when (any needsShrinking tests) $ void $
-            runAgent (fuzzerAgent [] 0) env
+          let symbolicOpt = env.cfg.campaignConf.symExec && any isOptimizationTest tests
+              shrinker = if symbolicOpt then SymbolicWorker else FuzzWorker
+          when (workerType == shrinker && any needsShrinking tests) $ do
+            when symbolicOpt $ runReaderT (closeOptimizationTests workerId) env
+            -- The shrink-only agent starts at zero. Keep the campaign counters.
+            shrinkRef <- newIORef initialWorkerState
+            void $ runAgent (fuzzerAgent [] 0 shrinkRef) env
         _ -> pure ()
 
       time <- liftIO getTimestamp

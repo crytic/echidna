@@ -2,6 +2,7 @@ module Echidna where
 
 import Control.Monad.Catch (MonadThrow(..))
 import Control.Monad.IO.Class (liftIO)
+import Data.Containers.ListUtils (nubOrdOn)
 import Data.IORef (newIORef)
 import Data.List (find, nub)
 import Data.List.NonEmpty (NonEmpty)
@@ -30,6 +31,7 @@ import Echidna.Solidity
 import Echidna.SourceAnalysis.Slither
 import Echidna.SourceMapping (findSrcForReal)
 import Echidna.SymExec.Symbolic (forceAddr)
+import Echidna.Test (isOptimizationMode)
 import Echidna.Types.Campaign
 import Echidna.Types.Config
 import Echidna.Types.Random
@@ -111,7 +113,9 @@ loadInitialCorpus env = do
     Just dir -> do
       ctxs1 <- loadTxs (dir </> "reproducers")
       ctxs2 <- loadTxs (dir </> "coverage")
-      pure (ctxs1 ++ ctxs2)
+      -- A best sequence can also have added coverage. Replay it once.
+      let corpus = ctxs1 ++ ctxs2
+      pure $ if isOptimizationMode env.cfg.solConf.testMode then nubOrdOn snd corpus else corpus
 
 instance TTY IO where
   writeOutput = liftIO . putStrLn . T.unpack

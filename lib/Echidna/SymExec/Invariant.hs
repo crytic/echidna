@@ -1,7 +1,7 @@
 {-# LANGUAGE GADTs #-}
 
--- | Adapt hevm's invariant transitions to native Echidna properties and
--- assertions, including bounded verification and concrete counterexample replay.
+-- | Adapt hevm's invariant transitions to native Echidna properties,
+-- optimization objectives and assertions.
 module Echidna.SymExec.Invariant
   ( checkProperty
   , SymbolicSearch(..)
@@ -16,8 +16,10 @@ module Echidna.SymExec.Invariant
   ) where
 
 import Control.Monad (forM, void, when)
+import Data.DoubleWord (Int256)
 import Data.Functor ((<&>))
 import Data.Map qualified as Map
+import Data.Maybe (maybeToList)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 
@@ -31,7 +33,8 @@ import EVM.Invariant qualified as Inv
 import EVM.Invariant.Driver qualified as Driver
 import EVM.Solidity (Method(..), Mutability(..), SolcContract(..))
 import EVM.Solvers (SolverGroup)
-import EVM.SymExec (Postcondition, VeriOpts(..))
+import EVM.SymExec (Postcondition, VeriOpts(..), subModel)
+import EVM.Traversals (foldExpr)
 import EVM.Types (Expr(..), Prop(..), VMResult(..), VMType(..), EType(End))
 import EVM.Types qualified (CallEnvironment(..), FrameState(..), VM(..))
 
@@ -39,18 +42,18 @@ import Echidna.ABI (encodeSigWithName)
 import Echidna.SymExec.Common (PartialsLogs, TxOrError(..), checkAssertions, checkFoundry, senderConstraints)
 import Echidna.Test
   ( CallRes(ResRevert), classifyRes, isFoundryMode, isFoundryVerification
-  , isFoundryVerificationMethod, isPropertyMode, isVerificationMode )
+  , isFoundryVerificationMethod, isOptimizationMode, isPropertyMode, isVerificationMode )
 import Echidna.Types.Campaign (CampaignConf(..))
 import Echidna.Types.Config (EConfig(..))
 import Echidna.Types.Solidity (Filter(..), SolConf(..))
-import Echidna.Types.Test (EchidnaTest(..), TestConf(..), TestType(..), isOpen)
+import Echidna.Types.Test (EchidnaTest(..), TestConf(..), TestType(..), TestValue(..), isOpen)
 import Echidna.Types.Tx (Tx(..), TxCall(NoCall), TxConf(..), basicTx)
 import Echidna.Types.Tx qualified as Tx
 
 -- A stateful search shares one hevm frontier across all targets and checks.
 data SymbolicSearch
   = SingleMethod Method
-  | InvariantSearch [Method] [TestType]
+  | InvariantSearch [Method] [(TestType, TestValue)]
   | BoundedVerification Bool [Method] -- ^ Whether to use Foundry failure semantics.
 
 searchMethods :: SymbolicSearch -> [Method]
@@ -60,7 +63,11 @@ searchMethods (BoundedVerification _ methods) = methods
 
 searchName :: SymbolicSearch -> T.Text
 searchName (SingleMethod method) = method.methodSignature
-searchName (InvariantSearch methods _) = "invariants over " <> T.intercalate ", " (map (.methodSignature) methods)
+searchName (InvariantSearch methods checks) = label <> T.intercalate ", " (map (.methodSignature) methods)
+  where
+    label = case checks of
+      (OptimizationTest{}, _):_ -> "optimization over "
+      _ -> "invariants over "
 searchName (BoundedVerification foundry methods) =
   (if foundry then "bounded Foundry tests over " else "bounded assertions over ")
     <> T.intercalate ", " (map (.methodSignature) methods)
@@ -96,8 +103,9 @@ invariantSearch conf contract tests
   | otherwise = Just $ InvariantSearch methods checks
   where
     foundry = isFoundryVerification conf.solConf.testMode contract
-    checks = [t.testType | t <- tests, isOpen t, eligible t.testType]
+    checks = [(t.testType, t.value) | t <- tests, isOpen t, eligible t.testType, t.value /= IntValue maxBound]
     eligible (PropertyTest name _) = not ("_no_symexec" `T.isInfixOf` name)
+    eligible (OptimizationTest name _) = not ("_no_symexec" `T.isInfixOf` name)
     eligible AssertionTest{foundry = False, sig = (name, [])} = not ("_no_symexec" `T.isInfixOf` name)
     eligible _ = False
     targets = [m | m <- Map.elems contract.abiMap, selectedMethod conf contract m]
@@ -124,24 +132,28 @@ exploreSearchWithProgress progress search vm conf =
 -- materialization for both single calls and sequences. Echidna supplies test
 -- semantics and replays returned transactions through its campaign executor.
 exploreStatefulMethods :: App m =>
-  (Driver.ExplorationEvent -> IO ()) -> Bool -> [Method] -> [TestType] -> Int -> EVM.Types.VM Concrete -> EConfig -> VeriOpts -> SolverGroup -> Fetch.RpcInfo -> Fetch.Session -> m ([TxOrError], PartialsLogs)
+  (Driver.ExplorationEvent -> IO ()) -> Bool -> [Method] -> [(TestType, TestValue)] -> Int -> EVM.Types.VM Concrete -> EConfig -> VeriOpts -> SolverGroup -> Fetch.RpcInfo -> Fetch.Session -> m ([TxOrError], PartialsLogs)
 exploreStatefulMethods progress foundry methods tests depth vm conf veriOpts solvers rpcInfo session = do
   exploration <- Driver.newExplorationWithProgress options progress (symbolify vm)
   -- Assertion-only searches check the transitions themselves; the failing
   -- call counts toward the bound and needs no separate property check.
   when (null tests) $
     void $ Driver.exploreLevel solvers fetcher veriOpts.iterConf exploration depth
-  checked <- forM tests $ \test -> do
+  checked <- forM tests $ \(test, value) -> do
     result <- Driver.searchInvariant solvers fetcher veriOpts exploration
-      (1, depth) (statefulCall conf test)
-    txs <- case result.counterexample of
-      Nothing -> pure []
-      Just c -> do
-        let check = case test of AssertionTest {} -> [c.call]; _ -> []
-        pure <$> replay c.model (c.state.calls <> check)
+      (1, depth) (statefulCall conf test value)
+    let candidates = case test of
+          OptimizationTest{} -> result.counterexamples
+          _ -> maybeToList result.counterexample
+    txs <- forM candidates $ \c -> do
+      let check = case test of AssertionTest {} -> [c.call]; _ -> []
+          score = case (test, candidates) of
+            (OptimizationTest{}, _:_:_) -> (test,) <$> modelScore c
+            _ -> Nothing
+      replay score c.model (c.state.calls <> check)
     pure (txs <> errors result.issues, partials result.partials)
   (_, transitions) <- Driver.explorationStatus exploration
-  failures <- forM transitions.probes $ \probe -> replay probe.cex probe.state.calls
+  failures <- forM transitions.probes $ \probe -> replay Nothing probe.cex probe.state.calls
   pure $ (failures <> errors transitions.issues, partials transitions.partials) <> mconcat checked
   where
     fetcher = Fetch.oracle solvers (Just session) rpcInfo
@@ -152,6 +164,7 @@ exploreStatefulMethods progress foundry methods tests depth vm conf veriOpts sol
               (selectorWord $ ConcreteBuf $ selector method.methodSignature))
               (checkFoundry method.name initial result)
           | method <- methods ]
+      | isOptimizationMode conf.solConf.testMode = PBool True
       | not (null tests) && isPropertyMode conf.solConf.testMode = PBool True
       | otherwise = checkAssertions [0x1] initial result
     selectorWord = EVM.Expr.readBytes 4 (Lit 0)
@@ -176,20 +189,24 @@ exploreStatefulMethods progress foundry methods tests depth vm conf veriOpts sol
     errors = map (SMTErrorFromResult . T.unpack)
     partials :: [Expr End] -> PartialsLogs
     partials leaves = [formatPartialDetailed Nothing Map.empty p | Partial _ _ p <- leaves]
-    replay model sequenceCalls = Driver.concretizeCalls vm.block model sequenceCalls <&> \case
+    replay score model sequenceCalls = Driver.concretizeCalls vm.block model sequenceCalls <&> \case
       Left err -> SMTErrorFromResult err
-      Right concrete -> TxFromResult $ map (\case
-        call@Driver.ConcreteNoCall{} -> Tx NoCall 0 0 0 0 0 call.delay
-        call@Driver.ConcreteCall{} ->
-          let Sig name _ = call.sig
-          in (basicTx name call.arguments call.caller call.target conf.txConf.txGas call.delay) { Tx.value = call.value }) concrete
+      Right concrete -> TxFromResult (map transaction concrete) score
+    transaction = \case
+      call@Driver.ConcreteNoCall{} -> Tx NoCall 0 0 0 0 0 call.delay
+      call@Driver.ConcreteCall{} ->
+        let Sig name _ = call.sig
+        in (basicTx name call.arguments call.caller call.target conf.txConf.txGas call.delay) { Tx.value = call.value }
 
-statefulCall :: EConfig -> TestType -> Driver.Check
-statefulCall conf test = case test of
+statefulCall :: EConfig -> TestType -> TestValue -> Driver.Check
+statefulCall conf test value = case test of
   -- The concrete executor checks native properties only after a real call;
   -- NoCall advances context but leaves the VM without a transaction result.
   PropertyTest name addr -> call name addr (LitAddr $ conf.testConf.testSender addr) []
     conf.txConf.propGas (checkProperty conf.solConf.prefix name) False
+  OptimizationTest name addr | IntValue best <- value ->
+    call name addr (LitAddr $ conf.testConf.testSender addr) []
+      conf.txConf.propGas (checkOptimization best) True
   AssertionTest{sig = (name, []), addr} -> call name addr caller
     (senderConstraints caller conf.solConf.sender) conf.txConf.txGas (checkAssertions [0x1]) True
   _ -> error "unsupported symbolic stateful test"
@@ -197,6 +214,25 @@ statefulCall conf test = case test of
     caller = SymAddr "test_caller"
     call name addr sender constraints gas = Driver.Check (Inv.Target (LitAddr addr) "" (Sig name []))
       sender (Just sender) gas (ConcreteBuf (selector $ name <> "()"), constraints)
+
+-- Ranking is optional. Bound the tree walk before substituting a model into
+-- a shared expression, and leave large or unresolved scores for replay.
+modelScore :: Driver.Counterexample -> Maybe Int256
+modelScore c = case c.leaf of
+  Success _ _ buf _ -> case EVM.Expr.readWord (Lit 0) buf of
+    Lit n -> Just (fromIntegral n)
+    word | null (drop 512 (foldExpr (const [()]) [] word))
+         , Right value <- subModel c.model word -> fromIntegral <$> EVM.Expr.maybeLitWordSimp value
+    _ -> Nothing
+  _ -> Nothing
+
+-- A counterexample is a successful int256 result strictly above the current best.
+checkOptimization :: Int256 -> Postcondition
+checkOptimization best _ = \case
+  Success _ _ buf _ ->
+    PImpl (PEq (EVM.Expr.bufLength buf) (Lit 32))
+      (PEq (EVM.Expr.sgt (EVM.Expr.readWord (Lit 0) buf) (Lit (fromIntegral best))) (Lit 0))
+  _ -> PBool True
 
 -- Match the normal property classifier, including echidna_revert_* properties.
 checkProperty :: T.Text -> T.Text -> Postcondition

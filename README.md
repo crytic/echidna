@@ -79,6 +79,31 @@ function filters and `_no_symexec` exclusions apply at every depth. Increase the
 bound to search longer sequences without changing the contract; the search can
 grow exponentially. Reaching this bound does not prove a stateful invariant.
 
+In `optimization` mode, fuzzers can reuse the best sequence for each objective
+even with coverage disabled. When a nonempty best sequence exists, about half
+of ordinary fuzzing attempts keep a random prefix and generate a fresh suffix.
+With `seqLen: 1`, the fuzzer tries to change an argument of the first call.
+
+Set `symExec: true` to search for higher signed `int256` scores from deployment,
+saved sequences, and fuzzing sequences that improve coverage or a score.
+The symbolic worker tries the full sequence, the state before its last call
+and up to two earlier prefixes. These starts share a budget of ten searches
+per sequence, including retries after an improvement. Each search can add up
+to `symExecSeqLen` calls. For each objective, Echidna tries the highest
+predicted scores from hevm's existing models first. Only concrete replay
+updates the best score. The search can miss a global maximum.
+
+To try a two-call search without fuzzers on `tests/solidity/optimize/symbolic.sol`,
+use this configuration. The calls `step(41)` and `step(42)` raise `echidna_score`
+from −10 to 7.
+
+```yaml
+testMode: optimization
+symExec: true
+workers: 0
+symExecSeqLen: 2
+```
+
 Symbolic progress logs identify the current transaction depth, state position,
 function signature, caller and preceding call sequence. Completed depths report
 how many states were reached. While a call takes longer, a five-second heartbeat

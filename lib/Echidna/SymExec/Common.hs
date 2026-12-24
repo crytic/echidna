@@ -4,7 +4,7 @@ module Echidna.SymExec.Common where
 
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.DoubleWord (Word256)
+import Data.DoubleWord (Int256, Word256)
 import Data.List qualified as List (foldl')
 import Data.Maybe (mapMaybe)
 import Data.Set (Set)
@@ -17,6 +17,7 @@ import EVM.SymExec (Postcondition)
 import EVM.Types (Addr, EType(..), EvmError(..), Expr(..), Prop(..), VMResult(..), W256)
 
 import Echidna.Test (isFoundryFailure)
+import Echidna.Types.Test (TestType)
 import Echidna.Types.Tx (Tx)
 
 -- | Enable hevm's arithmetic abstraction for symbolic exploration and verification.
@@ -55,12 +56,13 @@ checkFoundry name _ = \case
 
 type PartialsLogs = [T.Text]
 
-data TxOrError = TxFromResult [Tx] | SMTErrorFromResult String
+-- Model scores guide replay. Only concrete execution updates the best score.
+data TxOrError = TxFromResult [Tx] (Maybe (TestType, Int256)) | SMTErrorFromResult String
   deriving (Show)
 
 extractTxs :: [TxOrError] -> [[Tx]]
 extractTxs = mapMaybe (\case
-  TxFromResult tx -> Just tx
+  TxFromResult tx _ -> Just tx
   _ -> Nothing)
 
 extractErrors :: [TxOrError] -> [String]
