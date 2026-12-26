@@ -11,6 +11,7 @@ import Data.Functor ((<&>))
 import Data.Maybe (fromMaybe)
 import Data.Set qualified as Set
 import Data.Text (isPrefixOf)
+import Data.Word (Word16)
 import Data.Yaml qualified as Y
 
 import EVM (isPrecompileAddr')
@@ -128,7 +129,7 @@ instance FromJSON EConfigWithUsage where
         <*> v ..:? "coverageFormats" ..!= [Txt,Html,Lcov]
         <*> v ..:? "coverageExcludes" ..!= []
         <*> v ..:? "workers"
-        <*> v ..:? "server"
+        <*> (v ..:? "server" >>= traverse parseServerPort)
         <*> v ..:? "symExec"            ..!= False
         <*> smtSolver
         <*> v ..:? "symExecTargets"     ..!= []
@@ -192,6 +193,12 @@ instance FromJSON EConfigWithUsage where
 -- | Default address for the property test sender.
 defaultPsender :: Addr
 defaultPsender = 0x10000
+
+-- | Validate before narrowing to Word16, since 'read' can wrap out-of-range ports.
+parseServerPort :: MonadFail m => Integer -> m Word16
+parseServerPort port
+  | port >= 1 && port <= 65535 = pure (fromInteger port)
+  | otherwise = fail "MCP server port must be between 1 and 65535"
 
 -- | The default config used by Echidna (see the 'FromJSON' instance for values used).
 defaultConfig :: EConfig

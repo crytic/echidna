@@ -207,9 +207,9 @@ options = Options . NE.fromList
   <*> optional (option auto $ long "workers"
     <> metavar "N"
     <> help "Number of workers to run")
-  <*> optional (option auto $ long "server"
+  <*> optional (option (auto >>= parseServerPort) $ long "server"
     <> metavar "PORT"
-    <> help "Serve MCP on the given port, to watch and steer the campaign")
+    <> help "Serve MCP on the given localhost port (1-65535)")
   <*> optional (option str $ long "contract"
     <> metavar "CONTRACT"
     <> help "Contract to analyze")
