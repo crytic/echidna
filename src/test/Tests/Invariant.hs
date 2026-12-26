@@ -38,11 +38,12 @@ import Echidna.Solidity (chooseContract, compileContracts)
 import Echidna.SymExec.Common (extractErrors, extractTxs, symExecAbstractArith)
 import Echidna.SymExec.Invariant (exploreSearch, invariantSearch, searchMethods)
 import Echidna.Test (checkETest, createTest)
+import Echidna.Types (ExecException(NoSuccessfulCall))
 import Echidna.Types.Agent (Agent(..))
 import Echidna.Types.Campaign (CampaignConf(..), initialWorkerState)
 import Echidna.Types.Config (EConfig(..), Env(..))
 import Echidna.Types.Solidity (Filter(..), SolConf(..))
-import Echidna.Types.Test (EchidnaTest(..), TestConf(..), TestState(Unsolvable), TestType(..), TestValue(BoolValue), assertionTest, didFail, isOpen, isVerified)
+import Echidna.Types.Test (EchidnaTest(..), TestConf(..), TestState(Failed, Unsolvable), TestType(..), TestValue(BoolValue), assertionTest, didFail, isOpen, isVerified)
 import Echidna.Types.Tx (Tx(..), TxCall(..), TxConf(..))
 import Echidna.Types.Worker (CampaignEvent(..), WorkerEvent(..), WorkerType(SymbolicWorker))
 import Echidna.UI.Report (ppTS)
@@ -226,6 +227,7 @@ boundedVerification = do
     trigger <- assertion "trigger"
     finished <- assertion "checkFinished"
     arm <- assertion "arm"
+    prepare <- assertion "prepare"
     shortcut <- assertion "shortcut_no_symexec"
     didFail trigger @?= (depth >= 2 && null targets)
     didFail finished @?= (depth >= 3 && null targets)
@@ -233,8 +235,12 @@ boundedVerification = do
     if depth == 1 then do
       trigger.state @?= Unsolvable 1
       finished.state @?= Unsolvable 1
+      case prepare.state of
+        Failed (NoSuccessfulCall "prepare()") -> pure ()
+        _ -> assertFailure "prepare requires a preceding arm call"
     else do
       isVerified arm @?= null targets
+      isVerified prepare @?= null targets
       if null targets then do
         map (.call) trigger.reproducer @?=
           [SolCall ("arm", [AbiUInt 256 41]), SolCall ("trigger", [AbiUInt 256 42])]
@@ -266,7 +272,8 @@ boundedVerification = do
     messages <- atomically $
       let drain = tryReadTChan events >>= maybe (pure []) (\event -> (event :) <$> drain)
       in drain
-    [err | (_, WorkerEvent _ _ (SymExecError err)) <- messages] @?= []
+    [err | (_, WorkerEvent _ _ (SymExecError err)) <- messages] @?=
+      [show (NoSuccessfulCall "prepare()") | depth == 1]
     length [() | (_, WorkerEvent _ _ (SymExecLog message)) <- messages,
                  "Checking bounded assertions over " `isPrefixOf` message] @?= (if depth > 1 then 1 else 0)
   forM_ [1, 3] $ \depth -> do

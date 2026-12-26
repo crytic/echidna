@@ -26,6 +26,19 @@ contract AssertEqTest is Test {
     }
 }
 
+contract FuzzEqTest is Test {
+    function testFuzz_equal(uint256 value) public pure {
+        assertEq(value, 0);
+    }
+}
+
+contract WrappedEqTest is FuzzEqTest {
+    function prove_equal(uint256 value) public pure {
+        vm.assume(value == 7);
+        testFuzz_equal(value);
+    }
+}
+
 contract AssertNotEqTest is Test {
     // This assertion can be broken when x == y
     function test_assert_not_eq(uint256 x, uint256 y) public pure {

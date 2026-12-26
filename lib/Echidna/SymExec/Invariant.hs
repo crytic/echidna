@@ -22,23 +22,24 @@ import Data.Set qualified as Set
 import Data.Text qualified as T
 
 import EVM (symbolify)
-import EVM.ABI (Sig(..), selector)
+import EVM.ABI (Sig(..), callSig, selector)
 import EVM.Effects (App)
 import EVM.Expr qualified
 import EVM.Fetch qualified as Fetch
 import EVM.Format (formatPartialDetailed)
 import EVM.Invariant qualified as Inv
 import EVM.Invariant.Driver qualified as Driver
+import EVM.Keccak.Preimages qualified as Preimages
 import EVM.Solidity (Method(..), Mutability(..), SolcContract(..))
-import EVM.Solvers (SolverGroup)
+import EVM.Solvers (SolverGroup, checkSatWithProps)
 import EVM.SymExec (Postcondition, VeriOpts(..))
-import EVM.Types (Expr(..), Prop(..), VMResult(..), VMType(..), EType(End))
+import EVM.Types (Expr(..), ProofResult(..), Prop(..), VMResult(..), VMType(..), EType(End))
 import EVM.Types qualified (CallEnvironment(..), FrameState(..), VM(..))
 
 import Echidna.ABI (encodeSigWithName)
 import Echidna.SymExec.Common (PartialsLogs, TxOrError(..), checkAssertions, checkFoundry, senderConstraints)
 import Echidna.Test
-  ( CallRes(ResRevert), classifyRes, isFoundryMode, isFoundryVerification
+  ( CallRes(ResRevert), classifyRes, isFoundryEntryPoint, isFoundryMode, isFoundryTestFailName, isFoundryVerification
   , isFoundryVerificationMethod, isPropertyMode, isVerificationMode )
 import Echidna.Types.Campaign (CampaignConf(..))
 import Echidna.Types.Config (EConfig(..))
@@ -142,8 +143,12 @@ exploreStatefulMethods progress foundry methods tests depth vm conf veriOpts sol
     pure (txs <> errors result.issues, partials result.partials)
   (_, transitions) <- Driver.explorationStatus exploration
   failures <- forM transitions.probes $ \probe -> replay probe.cex probe.state.calls
-  pure $ (failures <> errors transitions.issues, partials transitions.partials) <> mconcat checked
+  diagnostics <- if verifying && null transitions.issues && null transitions.partials
+    then checkCompletions exploration transitions.probes
+    else pure []
+  pure $ (failures <> diagnostics <> errors transitions.issues, partials transitions.partials) <> mconcat checked
   where
+    verifying = isVerificationMode conf.solConf.testMode
     fetcher = Fetch.oracle solvers (Just session) rpcInfo
     targets = [Inv.Target (LitAddr conf.solConf.contractAddr) "" (Sig m.name (map snd m.inputs)) | m <- methods]
     post initial result
@@ -153,7 +158,7 @@ exploreStatefulMethods progress foundry methods tests depth vm conf veriOpts sol
               (checkFoundry method.name initial result)
           | method <- methods ]
       | not (null tests) && isPropertyMode conf.solConf.testMode = PBool True
-      | otherwise = checkAssertions [0x1] initial result
+      | otherwise = checkAssertions conf.solConf.testMode initial result
     selectorWord = EVM.Expr.readBytes 4 (Lit 0)
     calls = (Inv.defaultCallConfig conf.txConf.txGas)
       { Inv.maxTimeDelay = Just conf.txConf.maxTimeDelay
@@ -168,11 +173,46 @@ exploreStatefulMethods progress foundry methods tests depth vm conf veriOpts sol
       , Driver.senders = Inv.OneOf $ Set.toList conf.solConf.sender
       , Driver.callConfig = calls
       , Driver.postcondition = post
-      -- Transition postconditions run before pruning. Separate invariant checks
-      -- start at depth one, so pruning a return to the unchecked initial state
-      -- could lose the first eligible call on which a property fails.
-      , Driver.pruneStates = null tests
+      -- Separate invariant checks need the first return to the initial state.
+      -- Single-call verification needs successful calls even when they leave
+      -- state unchanged, and there is no next level to expand.
+      , Driver.pruneStates = null tests && not (verifying && depth == 1)
       }
+    -- Absence of counterexamples is vacuous if every input reverts or is
+    -- discarded. A wait, a different overload or an expected revert cannot
+    -- witness a successful call to the method being verified.
+    checkCompletions exploration probes = do
+      levels <- mapM (Driver.exploreLevel solvers fetcher veriOpts.iterConf exploration) [0..depth]
+      let completed = Map.fromListWith (++)
+            [(sig, [st]) | st <- concat (reverse levels), Just sig <- [lastCall st]]
+          failed = Set.fromList [sig | probe <- probes, Just sig <- [lastCall probe.state]]
+          needsSuccess (Sig name _) = not foundry || (isFoundryEntryPoint name && not (isFoundryTestFailName name))
+          pending = [t | t <- targets, needsSuccess t.sig, Set.notMember (callSig t.sig) failed]
+          -- If pruning removed all successors of a target, retry just that
+          -- call from cached prefixes, stopping at the first feasible return.
+          prefixes = if depth > 1 then concat (take depth levels) else []
+      fmap concat $ forM pending $ \target ->
+        witness target (Map.findWithDefault [] (callSig target.sig) completed) prefixes
+    lastCall :: Inv.InvState -> Maybe T.Text
+    lastCall st = case reverse st.calls of
+      Inv.Call{target}:_ -> Just (callSig target.sig)
+      _ -> Nothing
+    -- hevm also retains successors when its branch solver times out.
+    -- Confirm feasibility before accepting one as evidence of completion.
+    witness target (st:rest) prefixes = do
+      let props = st.vm.constraints <> Preimages.recordedProps st.vm.keccakPreImgs
+      checkSatWithProps solvers props >>= \case
+        Cex _ -> pure []
+        Qed -> witness target rest prefixes
+        Unknown reason -> pure [SMTErrorFromResult reason]
+        Error reason -> pure [SMTErrorFromResult reason]
+    witness target [] (st:rest) = do
+      result <- Inv.nextStatesWith solvers (\_ _ -> PBool True) fetcher veriOpts.iterConf
+        calls { Inv.allowNoCalls = False } options.senders [target] Nothing st
+      if null result.partials && null result.issues
+        then witness target result.states rest
+        else pure [SMTErrorFromResult $ "Incomplete search for a successful call to " <> T.unpack (callSig target.sig)]
+    witness target [] [] = pure [VacuousResult (callSig target.sig)]
     errors = map (SMTErrorFromResult . T.unpack)
     partials :: [Expr End] -> PartialsLogs
     partials leaves = [formatPartialDetailed Nothing Map.empty p | Partial _ _ p <- leaves]
@@ -191,7 +231,7 @@ statefulCall conf test = case test of
   PropertyTest name addr -> call name addr (LitAddr $ conf.testConf.testSender addr) []
     conf.txConf.propGas (checkProperty conf.solConf.prefix name) False
   AssertionTest{sig = (name, []), addr} -> call name addr caller
-    (senderConstraints caller conf.solConf.sender) conf.txConf.txGas (checkAssertions [0x1]) True
+    (senderConstraints caller conf.solConf.sender) conf.txConf.txGas (checkAssertions conf.solConf.testMode) True
   _ -> error "unsupported symbolic stateful test"
   where
     caller = SymAddr "test_caller"
