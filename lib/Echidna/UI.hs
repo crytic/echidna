@@ -33,7 +33,7 @@ import EVM.Fetch qualified
 import EVM.Types (Addr, Contract, VM, VMType(Concrete), W256)
 
 import Echidna.ABI
-import Echidna.Agent (runAgent, runAgentWithReady)
+import Echidna.Agent (runAgentWithReady, runShrinkOnlyPass)
 import Echidna.MCP (runMCPServer)
 import Echidna.Output.Corpus (saveCorpusEvent)
 import Echidna.Output.JSON qualified
@@ -294,14 +294,16 @@ ui vm dict initialCorpus cliSelectedContract = do
       void $ tryPutMVar readyVar ()
 
       -- When a fuzz worker is interrupted by timeout, tests may not have
-      -- finished shrinking. Run a shrink-only pass outside the timeout using
-      -- the same agent (testLimit=0 means no fuzzing, only shrink).
+      -- finished shrinking. Run a shrink-only pass outside the timeout
+      -- (testLimit=0 means no fuzzing, only shrink). The pass publishes
+      -- through its own throwaway state reference, so it cannot reset the
+      -- counters this worker already reported (#1601).
       -- (See github.com/crytic/echidna/issues/839)
       case stopReason of
         TimeLimitReached | workerType == FuzzWorker -> do
           tests <- traverse readIORef env.testRefs
           when (any needsShrinking tests) $ void $
-            runAgent (fuzzerAgent [] 0) env
+            runShrinkOnlyPass (fuzzerAgent [] 0) env
         _ -> pure ()
 
       time <- liftIO getTimestamp

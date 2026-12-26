@@ -1,11 +1,12 @@
-module Echidna.Agent (runAgent, runAgentWithReady) where
+module Echidna.Agent (runAgent, runAgentWithReady, runShrinkOnlyPass) where
 
 import Control.Monad.Reader (runReaderT)
 import Control.Monad.State.Strict (get)
 import Control.Monad.Trans (liftIO)
-import Data.IORef (writeIORef)
+import Data.IORef (newIORef, writeIORef)
 
 import Echidna.Types.Agent
+import Echidna.Types.Campaign (initialWorkerState)
 import Echidna.Types.Config (Env)
 import Echidna.Types.Worker (CampaignEvent(..), WorkerEvent(..), WorkerStopReason)
 import Echidna.Worker (pushCampaignEvent)
@@ -47,3 +48,27 @@ runAgentWithReady onReady agent env = do
   -- (verification mode never runs it), so publish the final state here too.
   writeIORef stateRef finalState
   pure reason
+
+-- | Run the shrink-only pass a fuzz worker performs after a campaign timeout
+-- (see github.com/crytic/echidna/issues/839). The agent is run with a zero
+-- test limit and no initial corpus, so it only shrinks tests that still need
+-- it.
+--
+-- The pass publishes through a throwaway state reference of its own, never
+-- the reporting reference carried by the agent. 'runFuzzWorker' starts from
+-- a fresh 'initialWorkerState' and publishes it immediately, so reusing the
+-- reporting reference would reset the accumulated call and gas counters to
+-- zero in the final report (#1601). Shrinking itself does not read the
+-- worker state, and findings, corpus and coverage live on 'Env' references,
+-- so nothing is lost by discarding this pass's state.
+runShrinkOnlyPass :: Agent -> Env -> IO WorkerStopReason
+runShrinkOnlyPass FuzzerAgent{fuzzerId, initialVm, initialDict} env = do
+  shrinkStateRef <- newIORef initialWorkerState
+  runAgent FuzzerAgent { fuzzerId
+                       , initialVm
+                       , initialDict
+                       , initialCorpus = []
+                       , testLimit = 0
+                       , stateRef = shrinkStateRef
+                       } env
+runShrinkOnlyPass agent env = runAgent agent env
