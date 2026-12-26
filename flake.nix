@@ -50,39 +50,50 @@
                 ];
               });
 
-              # Bump tls to >= 2.2.2 for the fix in https://github.com/haskell-tls/hs-tls/pull/515.
-              # tls 2.2.2 needs the crypton-x509 1.8 line, which still builds against the
-              # crypton 1.0.x already in nixpkgs (the 1.9 line would force crypton >= 1.1 and a
-              # much wider cascade). Everything else it needs (crypton-asn1-*, crypton-pem,
-              # hpke, ech-config, time-hourglass) is already at a compatible version, and the
-              # rest of the package set rebuilds against these through the fixpoint.
-              tls = hfinal.callHackageDirect {
-                pkg = "tls";
-                ver = "2.2.2";
-                sha256 = "sha256-lbroDPZiOa2YH1jqEzxzNgBGcPZDP6WJEeD0odDgNqs=";
+              # Keep the cached GHC 9.12.3 toolchain and update the packages
+              # that need to move together for hevm's switch to crypton 1.1 and ram.
+              ram = hfinal.callHackageDirect {
+                pkg = "ram";
+                ver = "0.22.1";
+                sha256 = "sha256-viwoo1u5jRGO2pTzQLlJ/PgkLmxeafTg8DDGTylpcPo=";
+              } { };
+              crypton = hfinal.callHackageDirect {
+                pkg = "crypton";
+                ver = "1.1.5";
+                sha256 = "sha256-FqnlfyphXpiObcs2uBis/2ATxHBBmnYPRcbREIVpAhA=";
               } { };
               crypton-x509 = hfinal.callHackageDirect {
                 pkg = "crypton-x509";
-                ver = "1.8.0";
-                sha256 = "sha256-wxU8Ou52UCuCT2gbxqPKssteIVGUyg5WEbv1xRIyZTg=";
-              } { };
-              crypton-x509-store = hfinal.callHackageDirect {
-                pkg = "crypton-x509-store";
-                ver = "1.8.0";
-                sha256 = "sha256-U6DH5Ke3JXAzZuqxLM6mPKDxqj4HTf5kjoBXaerLOcc=";
+                ver = "1.9.1";
+                sha256 = "sha256-8VZ64FbEiLj4o+Nm9ZzpNH7ZYs9w6rTkLvT9p2PgBf4=";
               } { };
               crypton-x509-validation = hfinal.callHackageDirect {
                 pkg = "crypton-x509-validation";
-                ver = "1.8.0";
-                sha256 = "sha256-CyRqTUOcUzzVlQfTd3yylwDVtOaumBbBg9hMyvtcu7c=";
+                ver = "1.9.1";
+                sha256 = "sha256-YKufVgXC8qz80tScE3vENVrwJD1MgZYRNnjqirscrLA=";
               } { };
+              crypton-x509-store = hprev.crypton-x509-store_1_9_0;
+              crypton-x509-system = hprev.crypton-x509-system_1_9_0;
+              crypton-connection = hprev.crypton-connection_0_4_6;
+              hpke = hprev.hpke_0_1_0;
 
-              # Relax the `tls < 2.2` upper bounds of the other tls consumers in the set
-              # (crypton-connection pulled in by echidna; warp-tls/tls-session-manager pulled
-              # in by Hoogle in the dev shell). All compile fine against 2.2.2.
-              crypton-connection = ps.haskell.lib.doJailbreak hprev.crypton-connection;
-              warp-tls = ps.haskell.lib.doJailbreak hprev.warp-tls;
-              tls-session-manager = ps.haskell.lib.doJailbreak hprev.tls-session-manager;
+              # Preserve the nixpkgs check settings for wreq and mlkem.
+              # The mlkem tarball omits test vectors fetched at test time.
+              mlkem = ps.haskell.lib.dontCheck (hfinal.callHackageDirect {
+                pkg = "mlkem";
+                ver = "0.2.3.0";
+                sha256 = "sha256-shGCUx8g+79QVKnNOWSsKcjp2SRzBhqvxl1fzR9ohWk=";
+              } { });
+              wreq = ps.haskell.lib.dontCheck hprev.wreq_0_5_4_5;
+
+              tls = hfinal.callHackageDirect {
+                pkg = "tls";
+                ver = "2.4.3";
+                sha256 = "sha256-FWJNi6lk3gPl3eZ8kDZgCqMjvkfa5qBByUffSGt+92U=";
+              } { };
+              crypto-token = hprev.crypto-token_0_2_0;
+              tls-session-manager = hprev.tls-session-manager_0_1_0;
+              http-client-tls = hprev.http-client-tls_0_4_0;
 
               # nixpkgs ships mcp-server 0.1.0.19, which answers a
               # Streamable HTTP notification with `200 {}` and a
@@ -132,8 +143,8 @@
             ((hspkgs pkgs).callCabal2nix "hevm" (pkgs.fetchFromGitHub {
               owner = "argotorg";
               repo = "hevm";
-              rev = "503f6c764c427e71b7b8a1c2f460e5add84626fd";
-              sha256 = "sha256-TrlQHbtTLq1LbNY9tU3PDrfM+rmVXCMd/7VvF2wjcYc=";
+              rev = "e2bf379b9facc35f665f479253d5db632f64aec8";
+              sha256 = "sha256-LU/S/daAYyqznVVHeLESSG951I/ewKThT3UkrDqn8vM=";
             }) { secp256k1 = pkgs.secp256k1; })
             (
               [
@@ -150,7 +161,11 @@
         echidna =
           pkgs:
           with pkgs;
-          lib.pipe ((hspkgs pkgs).callCabal2nix "echidna" ./. { hevm = hevm pkgs; }) ([
+          lib.pipe ((hspkgs pkgs).callCabal2nix "echidna" ./. {
+            hevm = hevm pkgs;
+            # Hpack is a build tool. Reuse it independently of the TLS overrides.
+            hpack = pkgs.buildPackages.haskellPackages.hpack;
+          }) ([
             # FIXME: figure out solc situation, it conflicts with the one from
             # solc-select that is installed with slither, disable tests in the meantime
             haskell.lib.compose.dontCheck

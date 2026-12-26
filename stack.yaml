@@ -1,37 +1,36 @@
 resolver: lts-24.38
-# matching https://github.com/NixOS/nixpkgs/blob/2074cc672349f14240fb7ea90d509e0b643e9dd4/pkgs/development/haskell-modules/configuration-hackage2nix/stackage.yaml#L1
-# Use the latest GHC 9.12 patch release rather than the snapshot's GHC 9.10.
+# Match the GHC release used by the Stack CI jobs.
 compiler: ghc-9.12.4
 
 packages:
 - '.'
 
-# Relax the `tls < 2.2` upper bounds of the tls consumers so they can use tls 2.2.2
-# (they all compile fine against it). crypton-connection has no release targeting tls 2.2
-# at all (0.4.5 caps < 2.2, 0.4.6 needs >= 2.3). Mirrors the doJailbreaks in flake.nix.
 allow-newer: true
 allow-newer-deps:
 # nixpkgs also relaxes aeson-optics' base bound for newer GHCs.
 - aeson-optics
-- crypton-connection
-- warp-tls
-- tls-session-manager
 
 ghc-options:
   hevm: -O2
 
 extra-deps:
 - git: https://github.com/argotorg/hevm.git
-  commit: 503f6c764c427e71b7b8a1c2f460e5add84626fd
+  commit: e2bf379b9facc35f665f479253d5db632f64aec8
 
-# Bump tls to >= 2.2.2 for the fix in https://github.com/haskell-tls/hs-tls/pull/515.
-# tls 2.2.2 needs the crypton-x509 1.8 line, which migrated from asn1-*/pem/hourglass to
-# crypton-asn1-* and time-hourglass packages missing from LTS 24.38,
-# while still building against crypton 1.0.x.
-- tls-2.2.2
-- crypton-x509-1.8.0
-- crypton-x509-store-1.8.0
-- crypton-x509-validation-1.8.0
+# hevm needs crypton 1.1, which uses ram instead of memory. Use the
+# compatible wreq and TLS dependencies from hevm's nixpkgs snapshot.
+- crypton-1.1.5
+- ram-0.22.1
+- wreq-0.5.4.5
+- http-client-tls-0.4.0
+- tls-2.4.3
+- hpke-0.1.0
+- mlkem-0.2.3.0
+- crypton-connection-0.4.6
+- crypton-x509-1.9.1
+- crypton-x509-store-1.9.0
+- crypton-x509-system-1.9.0
+- crypton-x509-validation-1.9.1
 - crypton-asn1-encoding-0.10.0
 - crypton-asn1-parse-0.10.0
 - crypton-asn1-types-0.4.1
@@ -39,7 +38,7 @@ extra-deps:
 
 # The MCP server needs mcp-server >= 0.2.0.1 for its Streamable HTTP conformance
 # fixes, and that needs http-types >= 0.12.6 for the `hOrigin` re-export it
-# imports from the umbrella module. Mirrors the overrides in flake.nix.
+# imports from the umbrella module.
 - mcp-server-0.2.0.1
 - http-types-0.12.6
 
