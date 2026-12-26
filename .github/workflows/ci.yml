@@ -177,6 +177,8 @@ jobs:
             !${{ steps.stack.outputs.stack-root || '~/.stack' }}/pantry/hackage/*.tar.gz
             !${{ steps.stack.outputs.stack-root || '~/.stack' }}/config.yaml
           key: ${{ runner.os }}-stack-${{ env.CACHE_VERSION }}-${{ hashFiles('package.yaml', 'stack.yaml', 'docker/stack-musl.yaml') }}
+          # Stack checks which dependencies can be reused after a hevm update.
+          restore-keys: ${{ runner.os }}-stack-${{ env.CACHE_VERSION }}-
 
       - name: Build Libraries
         run: |
