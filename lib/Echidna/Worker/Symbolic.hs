@@ -28,11 +28,12 @@ import Echidna.Orphans.Rand ()
 import Echidna.Shrink (isShrinkable, shrinkWorkerTests)
 import Echidna.Solidity (chooseContract)
 import Echidna.SymExec.Calldata (calldataSizeError)
-import Echidna.SymExec.Common (extractErrors, extractTxs)
+import Echidna.SymExec.Common (TxOrError(VacuousResult), extractErrors, extractTxs)
 import Echidna.SymExec.Exploration (SearchMode(..), getRandomTargetMethod, getTargetMethodFromTx, isSuitableToVerifyMethod, runSearch)
 import Echidna.SymExec.Invariant (SymbolicSearch(..), invariantSearch, searchMethods, searchName)
 import Echidna.Test
 import Echidna.Test.State (findFailedTests, setAssertionTestState)
+import Echidna.Types (ExecException(NoSuccessfulCall))
 import Echidna.Types.Campaign
 import Echidna.Types.Config
 import Echidna.Types.Random (rElem)
@@ -213,13 +214,21 @@ runSymWorker callback onReady vm dict workerId initialCorpus name = do
         -- A solver counterexample prevents verification even if concrete
         -- replay did not reproduce it. Conservatively exclude all overloads.
         counterexampleNames = [methodName | calls <- txs, tx <- take 1 (reverse calls), SolCall (methodName, _) <- [tx.call]]
+        complete bound method = do
+          let signature = method.methodSignature
+          if signature `elem` [sig | VacuousResult sig <- symTxs] then do
+            let err = NoSuccessfulCall signature
+            setAssertionTestState (Failed err) (unpack signature)
+            pushWorkerEvent $ SymExecError (show err)
+          else setAssertionTestState (Unsolvable bound) (unpack signature)
     when (mode == Verify && isVerificationMode conf.solConf.testMode) $
       case search of
-        SingleMethod method -> when (null txs || incomplete) $
-          setAssertionTestState (if incomplete then Passed else Unsolvable 1) (unpack method.methodSignature)
+        SingleMethod method
+          | incomplete -> setAssertionTestState Passed (unpack method.methodSignature)
+          | otherwise -> when (null txs) $ complete 1 method
         BoundedVerification _ methods -> unless incomplete $
           forM_ methods $ \method -> unless (method.name `elem` counterexampleNames) $
-            setAssertionTestState (Unsolvable conf.campaignConf.symExecSeqLen) (unpack method.methodSignature)
+            complete conf.campaignConf.symExecSeqLen method
         InvariantSearch {} -> pure ()
 
     forM_ errors $ \err -> pushWorkerEvent $ SymExecError ("Error solving " <> label <> ": " <> err)

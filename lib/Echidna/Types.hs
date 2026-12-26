@@ -15,6 +15,7 @@ data ExecException
   = IllegalExec EvmError
   | UnknownFailure EvmError (Maybe Text)
   | SymbolicCalldataTooLarge Text Integer Integer
+  | NoSuccessfulCall Text
 
 instance Show ExecException where
   show = \case
@@ -30,6 +31,9 @@ instance Show ExecException where
       "Cannot verify " ++ unpack signature ++ ": ABI calldata requires at least "
       ++ show required ++ " bytes (including the 4-byte selector), but symbolic execution"
       ++ " requires calldata smaller than " ++ show limit ++ " bytes."
+    NoSuccessfulCall signature ->
+      "Cannot verify " ++ unpack signature ++ " because no call completed successfully "
+      ++ "within the transaction bound. Check the harness initialization, assumptions and reverts."
     where
       codeSizeErrorDetails limit actual =
         "Configured limit: " ++ show limit ++ ", actual: " ++ show actual
