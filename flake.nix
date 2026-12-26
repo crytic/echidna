@@ -38,18 +38,85 @@
         };
 
         # Select GHC for Echidna without changing the native build tools.
-        hspkgs = ps: ps.haskell.packages.ghc9124;
+        hspkgs =
+          ps:
+          ps.haskell.packages.ghc912.override {
+            overrides = hfinal: hprev: {
+              # GHC 9.12 changes the generated Core for three inspection tests
+              # in optics 0.4.2.1. Keep the remaining tests enabled.
+              optics = ps.haskell.lib.overrideCabal hprev.optics (old: {
+                testFlags = (old.testFlags or [ ]) ++ [
+                  "--pattern=!/traverseOf_ (_Left % itraversed % _1 % ifolded)/ && !/iover (itraversed..itraversed)/ && !/iset (itraversed..)/"
+                ];
+              });
 
-        devPackages = (hspkgs pkgs).override {
-          overrides = final: prev: {
-            # Keep Cabal and Hoogle compatible with GHC 9.12.4, as in hevm.
-            cabal-install = final.cabal-install_3_14_2_0;
-            # Profiling ghcide crashes GHC 9.12.4. Its consumers need matching builds.
-            ghcide = pkgs.haskell.lib.disableLibraryProfiling prev.ghcide;
-            hls-test-utils = pkgs.haskell.lib.disableLibraryProfiling prev.hls-test-utils;
-            haskell-language-server = pkgs.haskell.lib.disableLibraryProfiling prev.haskell-language-server;
+              # Keep the cached GHC 9.12.3 toolchain and update the packages
+              # that need to move together for hevm's switch to crypton 1.1 and ram.
+              ram = hfinal.callHackageDirect {
+                pkg = "ram";
+                ver = "0.22.1";
+                sha256 = "sha256-viwoo1u5jRGO2pTzQLlJ/PgkLmxeafTg8DDGTylpcPo=";
+              } { };
+              crypton = hfinal.callHackageDirect {
+                pkg = "crypton";
+                ver = "1.1.5";
+                sha256 = "sha256-FqnlfyphXpiObcs2uBis/2ATxHBBmnYPRcbREIVpAhA=";
+              } { };
+              crypton-x509 = hfinal.callHackageDirect {
+                pkg = "crypton-x509";
+                ver = "1.9.1";
+                sha256 = "sha256-8VZ64FbEiLj4o+Nm9ZzpNH7ZYs9w6rTkLvT9p2PgBf4=";
+              } { };
+              crypton-x509-validation = hfinal.callHackageDirect {
+                pkg = "crypton-x509-validation";
+                ver = "1.9.1";
+                sha256 = "sha256-YKufVgXC8qz80tScE3vENVrwJD1MgZYRNnjqirscrLA=";
+              } { };
+              crypton-x509-store = hprev.crypton-x509-store_1_9_0;
+              crypton-x509-system = hprev.crypton-x509-system_1_9_0;
+              crypton-connection = hprev.crypton-connection_0_4_6;
+              hpke = hprev.hpke_0_1_0;
+
+              # Preserve the nixpkgs check settings for wreq and mlkem.
+              # The mlkem tarball omits test vectors fetched at test time.
+              mlkem = ps.haskell.lib.dontCheck (hfinal.callHackageDirect {
+                pkg = "mlkem";
+                ver = "0.2.3.0";
+                sha256 = "sha256-shGCUx8g+79QVKnNOWSsKcjp2SRzBhqvxl1fzR9ohWk=";
+              } { });
+              wreq = ps.haskell.lib.dontCheck hprev.wreq_0_5_4_5;
+
+              tls = hfinal.callHackageDirect {
+                pkg = "tls";
+                ver = "2.4.3";
+                sha256 = "sha256-FWJNi6lk3gPl3eZ8kDZgCqMjvkfa5qBByUffSGt+92U=";
+              } { };
+              crypto-token = hprev.crypto-token_0_2_0;
+              tls-session-manager = hprev.tls-session-manager_0_1_0;
+              http-client-tls = hprev.http-client-tls_0_4_0;
+
+              # nixpkgs ships mcp-server 0.1.0.19, which answers a
+              # Streamable HTTP notification with `200 {}` and a
+              # server-stream GET with a discovery document. 0.2.0.1 is the
+              # release that follows the spec (202 with no body, and a real
+              # per-request SSE stream). It needs http-types >= 0.12.6 —
+              # only that version re-exports `hOrigin` from the umbrella
+              # `Network.HTTP.Types` module, which mcp-server imports
+              # unqualified — and http-types has to move for the whole set,
+              # since wai and warp exchange its `Status` type with
+              # mcp-server. Everything in the closure accepts 0.12.6.
+              http-types = hfinal.callHackageDirect {
+                pkg = "http-types";
+                ver = "0.12.6";
+                sha256 = "sha256-bGrVUTZnP1NFVwR0apgNLolKPW3cJdVW4jSBSlV7srg=";
+              } { };
+              mcp-server = hfinal.callHackageDirect {
+                pkg = "mcp-server";
+                ver = "0.2.0.1";
+                sha256 = "sha256-Pe0Jdfor8p5Iwj3oV2bNC5SpjHMqEwzMYUpqrvmgvP0=";
+              } { };
+            };
           };
-        };
 
         withStaticInterpreter = import ./nix/static-interpreter.nix {
           inherit pkgs;
@@ -94,7 +161,11 @@
         echidna =
           pkgs:
           with pkgs;
-          lib.pipe ((hspkgs pkgs).callCabal2nix "echidna" ./. { hevm = hevm pkgs; }) ([
+          lib.pipe ((hspkgs pkgs).callCabal2nix "echidna" ./. {
+            hevm = hevm pkgs;
+            # Hpack is a build tool. Reuse it independently of the TLS overrides.
+            hpack = pkgs.buildPackages.haskellPackages.hpack;
+          }) ([
             # FIXME: figure out solc situation, it conflicts with the one from
             # solc-select that is installed with slither, disable tests in the meantime
             haskell.lib.compose.dontCheck
@@ -184,7 +255,7 @@
         packages.echidna-redistributable = echidnaRedistributable;
 
         devShells = with pkgs; {
-          default = devPackages.shellFor {
+          default = (hspkgs pkgs).shellFor {
             # Include test dependencies even though package builds skip the suite.
             packages = _: [ (haskell.lib.doCheck (echidna pkgs)) ];
             shellHook = ''
@@ -197,9 +268,9 @@
               secp256k1
               solc
               slither-analyzer
-              devPackages.hlint
-              devPackages.cabal-install
-              devPackages.haskell-language-server
+              (hspkgs pkgs).hlint
+              (hspkgs pkgs).cabal-install
+              (hspkgs pkgs).haskell-language-server
             ];
             withHoogle = true;
           };

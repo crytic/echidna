@@ -65,13 +65,14 @@ jobs:
           GIT_REF: ${{ github.ref }}
           GIT_SHA: ${{ github.sha }}
 
+      # Stop stalled builders even when other derivations are still making progress.
       - name: Build dynamic echidna
         run: |
-          nix build .#echidna
+          nix build --max-silent-time 600 .#echidna
 
       - name: Build redistributable echidna
         run: |
-          nix build ".#packages.${NIX_SYSTEM}.echidna-redistributable" --out-link redistributable ${{ runner.debug == '1' && '-L' || '' }}
+          nix build --max-silent-time 600 ".#packages.${NIX_SYSTEM}.echidna-redistributable" --out-link redistributable ${{ runner.debug == '1' && '-L' || '' }}
           tar -czf "echidna-${{ steps.version.outputs.version }}-${{ matrix.tuple }}.tar.gz" -C ./redistributable/bin/ echidna
         env:
           NIX_SYSTEM: ${{ matrix.system }}

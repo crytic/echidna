@@ -7,7 +7,6 @@
 stdenvNoCC.mkDerivation {
   name = "ghc-aarch64-elf-reloc.o";
   src = "${ghc.src}/rts";
-  nativeBuildInputs = [ ghc ];
   patches = [
     (fetchpatch {
       url = "https://github.com/ghc/ghc/commit/c64fc3194b622d98d02052c2e1abb26b80ae0671.patch";
@@ -17,7 +16,8 @@ stdenvNoCC.mkDerivation {
   ];
   patchFlags = [ "-p2" ];
   phases = [ "unpackPhase" "patchPhase" "buildPhase" ];
+  # nativeBuildInputs can substitute the native GHC for the musl cross compiler.
   buildPhase = ''
-    ${ghc.targetPrefix}ghc -c linker/elf_reloc_aarch64.c -I. -optc-O2 -optc-DTHREADED_RTS -o "$out"
+    ${ghc}/bin/${ghc.targetPrefix}ghc -c linker/elf_reloc_aarch64.c -I. -optc-O2 -optc-DTHREADED_RTS -o "$out"
   '';
 }
