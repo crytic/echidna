@@ -16,6 +16,7 @@ import Echidna.ABI (emptyDict)
 import Echidna.Agent (runAgent)
 import Echidna.Config (adjustForVerificationMode)
 import Echidna.Solidity (compileContracts)
+import Echidna.Types (ExecException(NoSuccessfulCall))
 import Echidna.Types.Agent (Agent(..))
 import Echidna.Types.Campaign (CampaignConf(..), initialWorkerState)
 import Echidna.Types.Config (EConfig(..), Env(..))
@@ -50,7 +51,7 @@ symbolicContextTests = testCaseSteps "symbolic ETH, timestamp and block number r
       , ("two calls cannot reach the assertion", verification 2 targets, [], [])
       , ("bounded assertion with paid setup", verification 3 targets,
           paidCalls <> [SolCall ("checkFinished", [AbiUInt 256 44])], [3, 6, 0])
-      , ("single-call verifier solves context without ABI arguments", verification 1 [],
+      , ("single-call verifier solves context without ABI arguments", verification 1 ["single"],
           [SolCall ("single", [])], [5])
       ] $ \(label, config, expectedCalls, expectedValues) -> do
         step label
@@ -127,4 +128,5 @@ symbolicNoCallTests = testCaseSteps "symbolic NoCall steps replay through the ca
         messages <- atomically $
           let drain = tryReadTChan events >>= maybe (pure []) (\event -> (event :) <$> drain)
           in drain
-        [err | (_, WorkerEvent _ _ (SymExecError err)) <- messages] @?= []
+        [err | (_, WorkerEvent _ _ (SymExecError err)) <- messages] @?=
+          [show (NoSuccessfulCall "assertAfterWait()") | configured.solConf.testMode == "verification", null expected]

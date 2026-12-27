@@ -76,6 +76,10 @@ contract FoundryFailureVerification {
         vm.assume(false);
     }
 
+    function prove_discarded() public {
+        vm.assume(false);
+    }
+
     function invariant_context() public payable {
         require(msg.value == 0 && msg.sender == address(0x10000), "wrong call context");
     }
@@ -89,5 +93,9 @@ contract FoundryFailureVerification {
 contract NativeRevertVerification {
     function test_revert() public pure {
         revert("not an assertion");
+    }
+
+    function test_partialRevert(uint256 value) public pure {
+        require(value == 7, "not an assertion");
     }
 }

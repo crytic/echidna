@@ -26,6 +26,7 @@ import System.Exit (ExitCode(..))
 import System.FilePath (joinPath, splitDirectories, (</>))
 import System.FilePath.Posix qualified as FPP
 import System.IO (openFile, IOMode(..))
+import System.IO qualified as IO
 import System.Info (os)
 import System.Process (StdStream(..), readCreateProcessWithExitCode, proc, std_err)
 
@@ -46,7 +47,7 @@ import Echidna.SourceAnalysis.Slither
 import Echidna.Test
   ( createTests, isAssertionMode, isFoundryInvariantName, isFoundryMode
   , isFoundrySymbolicName, isFoundryTestName, isFoundryVerification
-  , isFoundryVerificationMethod, isOptimizationMode, isPropertyMode )
+  , isFoundryVerificationMethod, isOptimizationMode, isPropertyMode, isVerificationMode )
 import Echidna.Types.Campaign (CampaignConf(..))
 import Echidna.Types.Config (EConfig(..), Env(..))
 import Echidna.Types.Signature
@@ -266,6 +267,10 @@ loadSpecified env mainContract cs = do
     -- expect setUp() to run even in assertion or property mode.
     when (isFoundryMode solConf.testMode && is_testFunction `notElem` abi) $
       liftIO $ putStrLn "Warning: running in Foundry mode but contract does not have IS_TEST(). setUp() will not be called."
+    when (isVerificationMode solConf.testMode && setUpFunction `elem` abi && is_testFunction `notElem` abi) $
+      liftIO $ IO.hPutStrLn IO.stderr $
+        "Warning: verification skips setUp() at deployment because the contract has no IS_TEST(). "
+        <> "Initialize the harness in its constructor or inherit forge-std/Test.sol."
     vm4 <- if is_testFunction `elem` abi && setUpFunction `elem` abi
               then snd <$> transaction
               else pure vm3

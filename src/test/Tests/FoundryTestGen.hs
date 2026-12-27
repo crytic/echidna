@@ -14,7 +14,7 @@ import System.IO.Unsafe (unsafePerformIO)
 import System.Process (readProcessWithExitCode)
 import Text.Read (readMaybe)
 
-import Common (solved, passed, testContract, testContractNamed)
+import Common (solved, solvedWith, passed, testContract, testContractNamed)
 import Echidna.Config (defaultPsender)
 import Echidna.Types.Config (Env)
 import Echidna.Types.Campaign (WorkerState)
@@ -203,6 +203,12 @@ foundryTestGenTests = testGroup "Foundry test generation"
           (Just "AssertEqTest") (Just "foundry/FoundryAssertsSymbolic.yaml")
           SymbolicWorker
           [ ("assertEq should be detected symbolic", solved "test_assert_eq")
+          ]
+      , testForgeStd "replays a failing assertEq in an inherited fuzz test"
+          "foundry/FoundryAsserts.sol"
+          (Just "WrappedEqTest") (Just "foundry/FoundryAssertsSymbolic.yaml")
+          SymbolicWorker
+          [ ("the wrapper fails on the admitted input", solvedWith (SolCall ("prove_equal", [AbiUInt 256 7])) "prove_equal")
           ]
       , testForgeStd "solves assertNotEq"
           "foundry/FoundryAsserts.sol"

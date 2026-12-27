@@ -18,11 +18,12 @@ import Echidna.ABI (emptyDict)
 import Echidna.Agent (runAgent)
 import Echidna.Config (adjustForVerificationMode)
 import Echidna.Solidity (compileContracts)
+import Echidna.Types (ExecException(NoSuccessfulCall))
 import Echidna.Types.Agent (Agent(..))
 import Echidna.Types.Campaign (CampaignConf(..), initialWorkerState)
 import Echidna.Types.Config (EConfig(..), Env(..))
 import Echidna.Types.Solidity (Filter(..), SolConf(..))
-import Echidna.Types.Test (EchidnaTest(..), TestState(Unsolvable), TestType(..), didFail, isOpen, isVerified)
+import Echidna.Types.Test (EchidnaTest(..), TestState(Failed, Solved, Unsolvable), TestType(..), didFail, isOpen, isVerified)
 import Echidna.Types.Tx (Tx(..), TxCall(..), TxConf(..))
 import Echidna.Types.Worker (CampaignEvent(..), WorkerEvent(..))
 
@@ -53,6 +54,7 @@ foundryVerificationTests = testCaseSteps "Foundry harnesses retain their semanti
               assertBool "setup and marker are not tests" (name `notElem` ["setUp", "IS_TEST"])
             _ -> assertFailure "unexpected test type"
           forM_ (filter didFail tests) $ \test -> do
+            test.state @?= Solved
             assertBool "counterexample fits the transaction bound" $
               length test.reproducer <= configured.campaignConf.symExecSeqLen
             forM_ test.reproducer $ \tx -> tx.value @?= 0
@@ -63,8 +65,13 @@ foundryVerificationTests = testCaseSteps "Foundry harnesses retain their semanti
           if partial then do
             assertBool "incomplete search is reported" (any ("Partial path" `isPrefixOf`) errors)
             any isVerified tests @?= False
-          else errors @?= []
+          else errors @?= [show err | EchidnaTest{state = Failed err@NoSuccessfulCall{}} <- tests]
           pure tests
+        noSuccess name tests = do
+          test <- assertion name tests
+          case test.state of
+            Failed (NoSuccessfulCall sig) -> sig @?= name <> "()"
+            _ -> assertFailure $ "expected no successful call to " <> T.unpack name
     forM_ [1, 2, 3] $ \depth -> do
       step $ "mixed actions followed by an invariant, bound " <> show depth
       tests <- run "FoundryBoundedVerification" (config depth []) False
@@ -100,14 +107,16 @@ foundryVerificationTests = testCaseSteps "Foundry harnesses retain their semanti
       assertion name tests >>= \test -> didFail test @?= True
     forM_ ["testFail_revert", "test_assume", "testFail_assume", "invariant_context"] $ \name ->
       assertion name tests >>= \test -> test.state @?= Unsolvable 1
+    noSuccess "prove_discarded" tests
     failing <- assertion "testFail_sometimesReverts" tests
     map (.call) failing.reproducer @?= [SolCall ("testFail_sometimesReverts", [AbiUInt 256 42])]
     step "ordinary handler reverts retain Foundry fuzzing semantics"
     handlers <- run "FoundryFailureVerification" (config 3 ["handlerRevert"]) False
     assertion "handlerRevert" handlers >>= \test -> test.state @?= Unsolvable 3
-    step "native contracts still ignore ordinary reverts"
+    step "ordinary reverts restrict native inputs but cannot discard all of them"
     native <- run "NativeRevertVerification" (config 1 []) False
-    assertion "test_revert" native >>= \test -> test.state @?= Unsolvable 1
+    noSuccess "test_revert" native
+    assertion "test_partialRevert" native >>= \test -> test.state @?= Unsolvable 1
     step "partial paths prevent a verified result"
     let bounded = config 3 ["arm", "invariant_notFinished"]
     _ <- run "FoundryBoundedVerification"

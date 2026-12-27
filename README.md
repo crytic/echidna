@@ -111,6 +111,14 @@ check from the initial state (or after a supplied corpus prefix), not a proof
 for arbitrary-length sequences. Native `echidna_*` boolean properties still use
 `testMode: property` with `symExec: true`.
 
+In native verification, Solidity arithmetic panics fail the check even if they
+occur before an assertion. These include overflow and underflow (`0x11`) and
+division or modulo by zero (`0x12`). Ordinary reverts such as a failed `require`
+still exclude inputs. If no input allows a call to complete successfully within
+the bound, Echidna reports an evaluation error. Check the initial state and
+input constraints. A successful call alone does not establish that every
+assertion is reachable.
+
 Verification also recognizes Foundry harnesses by their `IS_TEST()` marker:
 use `testMode: verification` and `symExecSeqLen: 3` with an existing Foundry
 harness. Deployment runs `setUp()` once; it is excluded from the search.
@@ -122,12 +130,19 @@ Invariant calls count toward the bound and retain successful state updates:
 `deposit → withdraw → invariant_total` is three transactions. Three handler
 actions followed by a check require a bound of four.
 
+For a standalone harness without `IS_TEST()`, initialize the target in the
+constructor. Echidna warns if the harness defines a `setUp()` function that
+will be skipped at deployment.
+
 Symbolic checking and concrete replay share Foundry failure classification:
 ordinary reverts fail named tests, `testFail*` fails on success, and
 `vm.assume(false)` discards an input. Ordinary handler reverts remain discarded,
 matching Echidna's Foundry fuzzing mode. Foundry verification sends zero ETH
 and does not generate `NoCall` steps. Unsupported operations and incomplete
 exploration still prevent a verified result.
+Use `vm.assume` to restrict the inputs to a Foundry test. Discarding every
+input leaves the test without a successful call and causes an evaluation
+error. This check excludes `testFail*` tests and ordinary handlers.
 
 The driver supports isolated boolean properties and assertion-style invariant
 checks alongside assertions in transactions. Echidna's symbolic assertion

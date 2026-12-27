@@ -1,5 +1,6 @@
 ## Unreleased
 
+* Verification reports Solidity arithmetic panics as failures, warns about skipped `setUp()` functions and reports an error when no call to a verification target can complete successfully.
 * Updated hevm to `e2bf379b` with fixes for overlapping array writes, nested Keccak hangs, tuple ABI signatures and contract creation, plus faster concrete execution and improved symbolic arithmetic and array inputs.
 * Verification reports an error instead of a false proof when a method's minimum ABI calldata size exceeds the symbolic buffer limit
 * Function selectors of the compiled contracts are computed once, instead of hashing the signature again for every generated transaction

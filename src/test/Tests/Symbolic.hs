@@ -6,7 +6,7 @@ import Test.Tasty (TestTree, testGroup)
 import Common (testContract', testContractNamed, solcV, solved, solvedByWorker, passed, verified, proven, solvedLen)
 import Echidna.Types (ExecException(..))
 import Echidna.Types.Config (Env(..))
-import Echidna.Types.Test (EchidnaTest(..), TestState(..), isSuccessful)
+import Echidna.Types.Test (EchidnaTest(..), TestState(..), getAssertionSignature, isSuccessful, isVerified)
 import Echidna.Types.Worker (WorkerType(..))
 import Tests.FoundryVerification (foundryVerificationTests)
 import Tests.Invariant (invariantTests)
@@ -38,6 +38,21 @@ symbolicTests = testGroup "Symbolic tests" $
          [ ("assertion falsified after two calls", solvedLen 2 "check_x_not_ten")
          , ("second assertion falsified", solved "check_y_below_100")
          , ("unreachable assertion stays open", passed "check_x_not_one")
+         ]
+     , testContract' "symbolic/verification-panics.sol" (Just "VerificationPanics") (Just (>= solcV (0,8,0)))
+         (Just "symbolic/verify.bitwuzla.yaml") True SymbolicWorker
+         [ ("subtraction panics before the assertion", solved "prove_rounding")
+         , ("addition overflow is replayed", solved "prove_increment")
+         , ("division by zero is replayed", solved "prove_division")
+         , ("modulo by zero is replayed", solved "prove_modulo")
+         , ("ordinary require still restricts inputs", proven "prove_guarded")
+         , ("uninitialized target cannot be verified via a successful overload", \(env, _) -> do
+              tests <- traverse readIORef env.testRefs
+              let named sig = filter ((== sig) . getAssertionSignature) tests
+              pure $ case (named "prove_target(uint256)", named "prove_target()") of
+                ([t@EchidnaTest{state = Failed (NoSuccessfulCall "prove_target(uint256)")}], [ok]) ->
+                  not (isSuccessful [t]) && isVerified ok
+                _ -> False)
          ]
      , testContract' "symbolic/motiv.sol" (Just "Motiv") (Just (>= solcV (0,6,9)))
          (Just "symbolic/motiv.yaml") False SymbolicWorker

@@ -2,34 +2,30 @@
 
 module Echidna.SymExec.Common where
 
-import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.DoubleWord (Word256)
 import Data.List qualified as List (foldl')
 import Data.Maybe (mapMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 
-import EVM.ABI (selector, encodeAbiValue, AbiValue(..))
+import EVM.ABI (selector)
 import EVM.Fetch qualified as Fetch
 import EVM.SymExec (Postcondition)
 import EVM.Types (Addr, EType(..), EvmError(..), Expr(..), Prop(..), VMResult(..), W256)
 
-import Echidna.Test (isFoundryFailure)
+import Echidna.Test (assertionPanics, isFoundryFailure)
+import Echidna.Types.Test (TestMode)
 import Echidna.Types.Tx (Tx)
 
 -- | Enable hevm's arithmetic abstraction for symbolic exploration and verification.
 symExecAbstractArith :: Bool
 symExecAbstractArith = True
 
-panicMsg :: Word256 -> ByteString
-panicMsg err = selector "Panic(uint256)" <> encodeAbiValue (AbiUInt 256 err)
-
 -- | Native assertion failures (0xfe opcode, Error(string) "assertion failed",
 -- or the selected panic codes). Foundry tests use 'checkFoundry' instead.
-checkAssertions :: [Word256] -> Postcondition
-checkAssertions errs _ vmres = case vmres of
+checkAssertions :: TestMode -> Postcondition
+checkAssertions mode _ vmres = case vmres of
   -- Solidity assert() opcode (0xfe)
   Failure _ _ (UnrecognizedOpcode 0xfe) -> PBool False
   -- Concrete revert: check for "assertion failed" message or panic code
@@ -37,12 +33,12 @@ checkAssertions errs _ vmres = case vmres of
     -- NOTE: assertTrue/assertFalse does not have the double colon after "assertion failed"
     let assertFail = selector "Error(string)" `BS.isPrefixOf` msg
           && "assertion failed" `BS.isPrefixOf` BS.drop txtOffset msg
-    in PBool $ not (assertFail || msg `elem` fmap panicMsg errs)
+    in PBool $ not (assertFail || msg `elem` assertionPanics mode)
   -- Symbolic revert: check symbolically against panic messages
   -- TODO: also check for Error(string) "assertion failed" in partially-symbolic
   -- buffers, similar to hevm's symbolicFail in EVM.UnitTest
   Failure _ _ (Revert b) ->
-    List.foldl' PAnd (PBool True) (fmap (PNeg . PEq b . ConcreteBuf . panicMsg) errs)
+    List.foldl' PAnd (PBool True) (fmap (PNeg . PEq b . ConcreteBuf) (assertionPanics mode))
   _ -> PBool True
   where
     txtOffset = 4 + 32 + 32 -- selector + offset + length
@@ -55,7 +51,10 @@ checkFoundry name _ = \case
 
 type PartialsLogs = [T.Text]
 
-data TxOrError = TxFromResult [Tx] | SMTErrorFromResult String
+data TxOrError
+  = TxFromResult [Tx]
+  | SMTErrorFromResult String
+  | VacuousResult T.Text
   deriving (Show)
 
 extractTxs :: [TxOrError] -> [[Tx]]

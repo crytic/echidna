@@ -17,7 +17,7 @@ import Control.DeepSeq (force)
 import Control.Monad (forM_, unless, when)
 import Control.Monad.Catch (MonadThrow)
 import Control.Monad.Random.Strict (MonadRandom)
-import Control.Monad.Reader (MonadReader, ask, liftIO)
+import Control.Monad.Reader (MonadReader, ask, asks, liftIO)
 import Control.Monad.State.Strict
   (MonadIO, MonadState(..), StateT(..), gets, modify')
 import Data.Binary.Get (runGetOrFail)
@@ -50,6 +50,7 @@ import Echidna.Types.Coverage (coverageStats)
 import Echidna.Types.InterWorker
   (AgentId(..), BroadcastMsg(..), Message(..), WrappedMessage(..))
 import Echidna.Types.Signature (FunctionName)
+import Echidna.Types.Solidity (SolConf(..))
 import Echidna.Types.Test
 import Echidna.Types.Test qualified as Test
 import Echidna.Types.Tx (TxCall(..), Tx(..), getResult)
@@ -303,7 +304,9 @@ updateOpenTest vm reproducer test = do
       case testValue of
         BoolValue False -> do
           workerId <- Just <$> gets (.workerId)
-          let test' = test { Test.state = Large 0
+          -- Verification ends after concrete replay. There is no shrink pass.
+          mode <- asks (.cfg.solConf.testMode)
+          let test' = test { Test.state = if isVerificationMode mode then Solved else Large 0
                            , reproducer
                            , vm = Just vm
                            , result

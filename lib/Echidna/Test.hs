@@ -13,7 +13,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Prelude hiding (Word)
 
-import EVM.ABI (AbiValue(..), AbiType(..), encodeAbiValue, decodeAbiValue)
+import EVM.ABI (AbiValue(..), AbiType(..), decodeAbiValue, encodeAbiValue, selector)
 import EVM.Dapp (DappInfo)
 import EVM.Solidity (Method(..), Mutability(..), SolcContract(..))
 import EVM.Types hiding (Env)
@@ -24,6 +24,7 @@ import Echidna.Exec
 import Echidna.SymExec.Symbolic (forceBuf)
 import Echidna.Types.Config
 import Echidna.Types.Signature (FunctionName, SolSignature)
+import Echidna.Types.Solidity (SolConf(..))
 import Echidna.Types.Test
 import Echidna.Types.Tx (Tx, TxConf(..), basicTx, TxResult(..), getResult)
 
@@ -99,8 +100,7 @@ isFoundryVerification mode contract = isVerificationMode mode
 -- targets may include other helpers, but setup is never a campaign action.
 isFoundryVerificationMethod :: Int -> [Text] -> Method -> Bool
 isFoundryVerificationMethod depth targets method = method.name `notElem` ["setUp", "IS_TEST"]
-  && (isFoundryTestName method.name || isFoundryInvariantName method.name
-      || isFoundrySymbolicName method.name
+  && (isFoundryEntryPoint method.name
       || method.name `elem` targets || method.methodSignature `elem` targets
       || (depth > 1 && method.mutability `notElem` [Pure, View]))
 
@@ -130,6 +130,9 @@ isFoundryInvariantName n = T.isPrefixOf "invariant" n || T.isPrefixOf "statefulF
 -- | @check*@ and @prove*@ functions are symbolic test entry points.
 isFoundrySymbolicName :: Text -> Bool
 isFoundrySymbolicName n = T.isPrefixOf "check" n || T.isPrefixOf "prove" n
+
+isFoundryEntryPoint :: Text -> Bool
+isFoundryEntryPoint n = isFoundryTestName n || isFoundryInvariantName n || isFoundrySymbolicName n
 
 createTests
   :: TestMode
@@ -262,6 +265,15 @@ checkOptimization vm f a = do
   vm' <- runTx vm f s a
   pure (getIntFromResult vm'.result, vm')
 
+-- | Use the same revert data for symbolic checking and concrete replay.
+-- In verification mode arithmetic can panic before an assertion is evaluated.
+assertionPanics :: TestMode -> [BS.ByteString]
+assertionPanics mode
+  | isVerificationMode mode = map panic [0x01, 0x11, 0x12]
+  | otherwise = [panic 0x01]
+  where
+    panic code = selector "Panic(uint256)" <> encodeAbiValue (AbiUInt 256 code)
+
 checkStatefulAssertion
   :: (MonadReader Env m, MonadThrow m)
   => VM Concrete
@@ -270,6 +282,7 @@ checkStatefulAssertion
   -> m (TestValue, VM Concrete)
 checkStatefulAssertion vm sel addr = do
   dappInfo <- asks (.dapp)
+  mode <- asks (.cfg.solConf.testMode)
   let
     -- Whether the last transaction called the function under test.
     isCorrectFn = BS.isPrefixOf sel (forceBuf vm.state.callEnv.calldata)
@@ -279,7 +292,8 @@ checkStatefulAssertion vm sel addr = do
     -- Whether the last transaction executed opcode 0xfe, meaning an assertion failure.
     isAssertionFailure = case vm.result of
       Just (VMFailure (UnrecognizedOpcode 0xfe)) -> True
-      Just (VMFailure (Revert (ConcreteBuf msg))) -> "assertion failed" `BS.isPrefixOf` BS.drop txtOffset msg
+      Just (VMFailure (Revert (ConcreteBuf msg))) ->
+        msg `elem` assertionPanics mode || "assertion failed" `BS.isPrefixOf` BS.drop txtOffset msg
       _ -> False
     txtOffset = 4+32+32 -- selector + offset + length
     -- Test always passes if it doesn't target the last executed contract and function.
@@ -316,7 +330,7 @@ isFoundryFailure name (VMSuccess _) = isFoundryTestFailName name
 isFoundryFailure name (VMFailure err)
   | isFoundryTestFailName name = False
   | otherwise = case err of
-      Revert _ -> isFoundryTestName name || isFoundryInvariantName name || isFoundrySymbolicName name
+      Revert _ -> isFoundryEntryPoint name
       _ -> True
 isFoundryFailure _ _ = False
 

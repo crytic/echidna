@@ -22,24 +22,26 @@ import Data.Set qualified as Set
 import Data.Text qualified as T
 
 import EVM (symbolify)
-import EVM.ABI (Sig(..), selector)
+import EVM.ABI (Sig(..), callSig, selector)
 import EVM.Effects (App)
 import EVM.Expr qualified
 import EVM.Fetch qualified as Fetch
 import EVM.Format (formatPartialDetailed)
 import EVM.Invariant qualified as Inv
 import EVM.Invariant.Driver qualified as Driver
+import EVM.Keccak.Preimages qualified as Preimages
 import EVM.Solidity (Method(..), Mutability(..), SolcContract(..))
-import EVM.Solvers (SolverGroup)
-import EVM.SymExec (Postcondition, VeriOpts(..))
-import EVM.Types (Expr(..), Prop(..), VMResult(..), VMType(..), EType(End))
+import EVM.Solvers (SolverGroup, checkSatWithProps)
+import EVM.SymExec (IterConfig, Postcondition, VeriOpts(..))
+import EVM.Types (Block, EType(End), Expr(..), ProofResult(..), Prop(..), SMTCex, VMResult(..), VMType(..))
 import EVM.Types qualified (CallEnvironment(..), FrameState(..), VM(..))
 
 import Echidna.ABI (encodeSigWithName)
 import Echidna.SymExec.Common (PartialsLogs, TxOrError(..), checkAssertions, checkFoundry, senderConstraints)
 import Echidna.Test
-  ( CallRes(ResRevert), classifyRes, isFoundryMode, isFoundryVerification
+  ( CallRes(ResRevert), classifyRes, isFoundryEntryPoint, isFoundryMode, isFoundryTestFailName, isFoundryVerification
   , isFoundryVerificationMethod, isPropertyMode, isVerificationMode )
+import Echidna.Types (Gas)
 import Echidna.Types.Campaign (CampaignConf(..))
 import Echidna.Types.Config (EConfig(..))
 import Echidna.Types.Solidity (Filter(..), SolConf(..))
@@ -57,6 +59,10 @@ searchMethods :: SymbolicSearch -> [Method]
 searchMethods (SingleMethod method) = [method]
 searchMethods (InvariantSearch methods _) = methods
 searchMethods (BoundedVerification _ methods) = methods
+
+searchTests :: SymbolicSearch -> [TestType]
+searchTests (InvariantSearch _ tests) = tests
+searchTests _ = []
 
 searchName :: SymbolicSearch -> T.Text
 searchName (SingleMethod method) = method.methodSignature
@@ -103,59 +109,47 @@ invariantSearch conf contract tests
     targets = [m | m <- Map.elems contract.abiMap, selectedMethod conf contract m]
     methods = [m | m <- targets, m.mutability `notElem` [Pure, View]]
 
+type SearchResult = ([TxOrError], PartialsLogs)
+
 exploreSearch :: App m =>
-  SymbolicSearch -> EVM.Types.VM Concrete -> EConfig -> VeriOpts -> SolverGroup -> Fetch.RpcInfo -> Fetch.Session -> m ([TxOrError], PartialsLogs)
+  SymbolicSearch -> EVM.Types.VM Concrete -> EConfig -> VeriOpts -> SolverGroup -> Fetch.RpcInfo -> Fetch.Session -> m SearchResult
 exploreSearch = exploreSearchWithProgress (const $ pure ())
 
+-- | Share one hevm exploration across the invariant checks and the check for
+-- successful calls. Assertion-only searches check the transitions themselves.
 exploreSearchWithProgress :: App m =>
-  (Driver.ExplorationEvent -> IO ()) -> SymbolicSearch -> EVM.Types.VM Concrete -> EConfig -> VeriOpts -> SolverGroup -> Fetch.RpcInfo -> Fetch.Session -> m ([TxOrError], PartialsLogs)
-exploreSearchWithProgress progress search vm conf =
-  exploreStatefulMethods progress foundry methods tests (searchDepth conf search) vm conf
-  where
-    foundry = isFoundryMode conf.solConf.testMode || case search of
-      BoundedVerification enabled _ -> enabled
-      _ -> False
-    (methods, tests) = case search of
-      SingleMethod method -> ([method], [])
-      InvariantSearch ms ts -> (ms, ts)
-      BoundedVerification _ ms -> (ms, [])
-
--- hevm owns transaction setup, context bounds, value transfers and model
--- materialization for both single calls and sequences. Echidna supplies test
--- semantics and replays returned transactions through its campaign executor.
-exploreStatefulMethods :: App m =>
-  (Driver.ExplorationEvent -> IO ()) -> Bool -> [Method] -> [TestType] -> Int -> EVM.Types.VM Concrete -> EConfig -> VeriOpts -> SolverGroup -> Fetch.RpcInfo -> Fetch.Session -> m ([TxOrError], PartialsLogs)
-exploreStatefulMethods progress foundry methods tests depth vm conf veriOpts solvers rpcInfo session = do
+  (Driver.ExplorationEvent -> IO ()) -> SymbolicSearch -> EVM.Types.VM Concrete -> EConfig ->
+  VeriOpts -> SolverGroup -> Fetch.RpcInfo -> Fetch.Session -> m SearchResult
+exploreSearchWithProgress progress search vm conf veriOpts solvers rpcInfo session = do
+  let fetcher = Fetch.oracle solvers (Just session) rpcInfo
+      replay = replayCalls vm.block conf.txConf.txGas
+      depth = searchDepth conf search
+      tests = searchTests search
+      foundry = isFoundryMode conf.solConf.testMode || case search of
+        BoundedVerification enabled _ -> enabled
+        _ -> False
+      options = explorationConfig conf search foundry
   exploration <- Driver.newExplorationWithProgress options progress (symbolify vm)
-  -- Assertion-only searches check the transitions themselves; the failing
-  -- call counts toward the bound and needs no separate property check.
-  when (null tests) $
-    void $ Driver.exploreLevel solvers fetcher veriOpts.iterConf exploration depth
+  let level = Driver.exploreLevel solvers fetcher veriOpts.iterConf exploration
+  when (null tests) $ void $ level depth
   checked <- forM tests $ \test -> do
-    result <- Driver.searchInvariant solvers fetcher veriOpts exploration
-      (1, depth) (statefulCall conf test)
-    txs <- case result.counterexample of
-      Nothing -> pure []
-      Just c -> do
-        let check = case test of AssertionTest {} -> [c.call]; _ -> []
-        pure <$> replay c.model (c.state.calls <> check)
-    pure (txs <> errors result.issues, partials result.partials)
+    result <- Driver.searchInvariant solvers fetcher veriOpts exploration (1, depth) (statefulCall conf test)
+    invariantResult replay test result
   (_, transitions) <- Driver.explorationStatus exploration
   failures <- forM transitions.probes $ \probe -> replay probe.cex probe.state.calls
-  pure $ (failures <> errors transitions.issues, partials transitions.partials) <> mconcat checked
-  where
-    fetcher = Fetch.oracle solvers (Just session) rpcInfo
-    targets = [Inv.Target (LitAddr conf.solConf.contractAddr) "" (Sig m.name (map snd m.inputs)) | m <- methods]
-    post initial result
-      | foundry = EVM.Expr.simplifyProp $ foldr PAnd (PBool True)
-          [ POr (PNeg $ EVM.Expr.peq (selectorWord initial.state.callEnv.calldata)
-              (selectorWord $ ConcreteBuf $ selector method.methodSignature))
-              (checkFoundry method.name initial result)
-          | method <- methods ]
-      | not (null tests) && isPropertyMode conf.solConf.testMode = PBool True
-      | otherwise = checkAssertions [0x1] initial result
-    selectorWord = EVM.Expr.readBytes 4 (Lit 0)
-    calls = (Inv.defaultCallConfig conf.txConf.txGas)
+  diagnostics <- if isVerificationMode conf.solConf.testMode && null transitions.issues && null transitions.partials
+    then do
+      let pending = completionTargets foundry options.targets transitions.probes
+          retry = retryCall solvers fetcher veriOpts.iterConf options
+      checkCompletions solvers retry pending depth level
+    else pure []
+  pure $ searchResult (failures <> diagnostics) transitions.issues transitions.partials <> mconcat checked
+
+explorationConfig :: EConfig -> SymbolicSearch -> Bool -> Driver.ExplorationConfig
+explorationConfig conf search foundry = Driver.ExplorationConfig
+  { Driver.targets = [Inv.Target (LitAddr conf.solConf.contractAddr) "" (Sig m.name (map snd m.inputs)) | m <- methods]
+  , Driver.senders = Inv.OneOf $ Set.toList conf.solConf.sender
+  , Driver.callConfig = (Inv.defaultCallConfig conf.txConf.txGas)
       { Inv.maxTimeDelay = Just conf.txConf.maxTimeDelay
       , Inv.maxBlockDelay = Just conf.txConf.maxBlockDelay
       , Inv.callerIsOrigin = True
@@ -163,26 +157,109 @@ exploreStatefulMethods progress foundry methods tests depth vm conf veriOpts sol
       , Inv.valueTransfer = Inv.MintValue
       , Inv.allowNoCalls = not foundry
       }
-    options = Driver.ExplorationConfig
-      { Driver.targets = targets
-      , Driver.senders = Inv.OneOf $ Set.toList conf.solConf.sender
-      , Driver.callConfig = calls
-      , Driver.postcondition = post
-      -- Transition postconditions run before pruning. Separate invariant checks
-      -- start at depth one, so pruning a return to the unchecked initial state
-      -- could lose the first eligible call on which a property fails.
-      , Driver.pruneStates = null tests
-      }
-    errors = map (SMTErrorFromResult . T.unpack)
-    partials :: [Expr End] -> PartialsLogs
-    partials leaves = [formatPartialDetailed Nothing Map.empty p | Partial _ _ p <- leaves]
-    replay model sequenceCalls = Driver.concretizeCalls vm.block model sequenceCalls <&> \case
-      Left err -> SMTErrorFromResult err
-      Right concrete -> TxFromResult $ map (\case
-        call@Driver.ConcreteNoCall{} -> Tx NoCall 0 0 0 0 0 call.delay
-        call@Driver.ConcreteCall{} ->
-          let Sig name _ = call.sig
-          in (basicTx name call.arguments call.caller call.target conf.txConf.txGas call.delay) { Tx.value = call.value }) concrete
+  , Driver.postcondition = post
+  -- Invariants need the first return to the initial state. Single-call
+  -- verification needs successful calls even when they leave state unchanged.
+  , Driver.pruneStates = not hasChecks && not (isVerificationMode mode && searchDepth conf search == 1)
+  }
+  where
+    methods = searchMethods search
+    hasChecks = not (null (searchTests search))
+    mode = conf.solConf.testMode
+    post
+      | foundry = foundryPostcondition methods
+      | hasChecks && isPropertyMode mode = \_ _ -> PBool True
+      | otherwise = checkAssertions mode
+
+-- Each Foundry entry point has its own revert semantics. Only apply the
+-- postcondition for the selector that was called.
+foundryPostcondition :: [Method] -> Postcondition
+foundryPostcondition methods initial result = EVM.Expr.simplifyProp $ foldr PAnd (PBool True)
+  [ POr (PNeg $ EVM.Expr.peq called (selectorWord $ ConcreteBuf $ selector method.methodSignature))
+      (checkFoundry method.name initial result)
+  | method <- methods ]
+  where
+    called = selectorWord initial.state.callEnv.calldata
+    selectorWord = EVM.Expr.readBytes 4 (Lit 0)
+
+-- A wait or a successful call to another overload cannot witness completion.
+lastCall :: Inv.InvState -> Maybe T.Text
+lastCall st = case reverse st.calls of
+  Inv.Call{target}:_ -> Just (callSig target.sig)
+  _ -> Nothing
+
+completionTargets :: Bool -> [Inv.Target] -> [Inv.Probe] -> [Inv.Target]
+completionTargets foundry targets probes =
+  [t | t <- targets, needsSuccess t.sig, Set.notMember (callSig t.sig) failed]
+  where
+    failed = Set.fromList [sig | probe <- probes, Just sig <- [lastCall probe.state]]
+    needsSuccess (Sig name _) = not foundry || (isFoundryEntryPoint name && not (isFoundryTestFailName name))
+
+-- | Look for a feasible return for each target, starting with the shortest
+-- sequences. If pruning removed its successors, retry just that call from
+-- cached prefixes within the bound.
+checkCompletions :: App m =>
+  SolverGroup -> (Inv.Target -> Inv.InvState -> m Inv.Transition) ->
+  [Inv.Target] -> Int -> (Int -> m [Inv.InvState]) -> m [TxOrError]
+checkCompletions solvers retry targets depth level = do
+  levels <- mapM level [0..depth]
+  let completed = Map.fromListWith (++)
+        [(sig, [st]) | st <- concat (reverse levels), Just sig <- [lastCall st]]
+      prefixes = if depth > 1 then concat (take depth levels) else []
+  fmap concat $ forM targets $ \target ->
+    witness target (Map.findWithDefault [] (callSig target.sig) completed) prefixes
+  where
+    -- hevm also retains successors when its branch solver times out.
+    -- Confirm feasibility before accepting one as evidence of completion.
+    witness target (st:rest) prefixes = do
+      let props = st.vm.constraints <> Preimages.recordedProps st.vm.keccakPreImgs
+      checkSatWithProps solvers props >>= \case
+        Cex _ -> pure []
+        Qed -> witness target rest prefixes
+        Unknown reason -> pure [SMTErrorFromResult reason]
+        Error reason -> pure [SMTErrorFromResult reason]
+    witness target [] (st:rest) = do
+      result <- retry target st
+      if null result.partials && null result.issues
+        then witness target result.states rest
+        else pure [SMTErrorFromResult $ "Incomplete search for a successful call to " <> T.unpack (callSig target.sig)]
+    witness target [] [] = pure [VacuousResult (callSig target.sig)]
+
+retryCall :: App m =>
+  SolverGroup -> Fetch.Fetcher Symbolic m -> IterConfig -> Driver.ExplorationConfig ->
+  Inv.Target -> Inv.InvState -> m Inv.Transition
+retryCall solvers fetcher iterConf options target =
+  Inv.nextStatesWith solvers (\_ _ -> PBool True) fetcher iterConf
+    options.callConfig { Inv.allowNoCalls = False } options.senders [target] Nothing
+
+type Replay m = SMTCex -> [Inv.Call] -> m TxOrError
+
+invariantResult :: Monad m => Replay m -> TestType -> Driver.CheckResult -> m SearchResult
+invariantResult replay test result = do
+  txs <- case result.counterexample of
+    Nothing -> pure []
+    Just c -> do
+      -- Assertion calls are part of the reproducer. Echidna checks boolean
+      -- properties separately after replaying the transaction sequence.
+      let check = case test of AssertionTest {} -> [c.call]; _ -> []
+      pure <$> replay c.model (c.state.calls <> check)
+  pure $ searchResult txs result.issues result.partials
+
+searchResult :: [TxOrError] -> [T.Text] -> [Expr End] -> SearchResult
+searchResult txs issues leaves =
+  ( txs <> map (SMTErrorFromResult . T.unpack) issues
+  , [formatPartialDetailed Nothing Map.empty p | Partial _ _ p <- leaves]
+  )
+
+replayCalls :: App m => Block -> Gas -> Replay m
+replayCalls block gas model calls = Driver.concretizeCalls block model calls <&> \case
+  Left err -> SMTErrorFromResult err
+  Right concrete -> TxFromResult (map toTx concrete)
+  where
+    toTx call@Driver.ConcreteNoCall{} = Tx NoCall 0 0 0 0 0 call.delay
+    toTx call@Driver.ConcreteCall{} =
+      let Sig name _ = call.sig
+      in (basicTx name call.arguments call.caller call.target gas call.delay) { Tx.value = call.value }
 
 statefulCall :: EConfig -> TestType -> Driver.Check
 statefulCall conf test = case test of
@@ -191,7 +268,7 @@ statefulCall conf test = case test of
   PropertyTest name addr -> call name addr (LitAddr $ conf.testConf.testSender addr) []
     conf.txConf.propGas (checkProperty conf.solConf.prefix name) False
   AssertionTest{sig = (name, []), addr} -> call name addr caller
-    (senderConstraints caller conf.solConf.sender) conf.txConf.txGas (checkAssertions [0x1]) True
+    (senderConstraints caller conf.solConf.sender) conf.txConf.txGas (checkAssertions conf.solConf.testMode) True
   _ -> error "unsupported symbolic stateful test"
   where
     caller = SymAddr "test_caller"
