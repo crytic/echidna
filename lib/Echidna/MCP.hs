@@ -6,15 +6,16 @@
 -- share, without touching them. The ones that do steer send a command over the
 -- inter-worker bus, which a worker picks up between sequences; see
 -- 'Echidna.Worker.Command'.
-module Echidna.MCP (runMCPServer, concreteTxs) where
+module Echidna.MCP (withMCPServer, runMCPServer, concreteTxs) where
 
-import Control.Concurrent (forkIO)
+import Control.Concurrent.MVar (MVar, readMVar)
 import Control.Concurrent.STM
-  (atomically, dupTChan, newEmptyTMVarIO, readTChan, takeTMVar, writeTChan)
-import Control.Monad (forM_, forever, void)
+  (atomically, dupTChan, newEmptyTMVarIO, orElse, putTMVar, readTChan, takeTMVar, writeTChan)
+import Control.Monad (forM_, forever)
+import Control.Monad.IO.Class (liftIO)
 import Data.Aeson (Value(..), object, (.=))
 import Data.Aeson.Text (encodeToLazyText)
-import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.List (find, nub, sort)
 import Data.Map (Map)
 import Data.Map qualified as Map
@@ -23,8 +24,8 @@ import Data.Set qualified as Set
 import Data.Text (Text, pack, unpack)
 import Data.Text qualified as T
 import Data.Text.Lazy qualified as LT
-import Data.Time (UTCTime, diffUTCTime, getCurrentTime)
 import Data.Version (showVersion)
+import GHC.Clock (getMonotonicTime)
 import MCP.Server
   ( Content(ContentText), Error(UnknownTool), HttpConfig(..)
   , McpServerHandlers(..), McpServerInfo(..), Schema, SchemaType(..)
@@ -33,7 +34,10 @@ import MCP.Server
 import Network.Wai.Handler.Warp qualified as Warp
 import Paths_echidna (version)
 import System.Directory (getCurrentDirectory)
+import System.IO.Error (ioeSetLocation, modifyIOError)
 import System.Timeout (timeout)
+import UnliftIO (MonadUnliftIO)
+import UnliftIO.Async (link, waitSTM, withAsync)
 
 import EVM.Dapp (DappInfo(..))
 import EVM.Solidity (Method(..), SolcContract(..))
@@ -50,7 +54,7 @@ import Echidna.Types.Corpus qualified as Corpus
 import Echidna.Types.Coverage
   (CoverageFileType(..), coverageStats, mergeCoverageMaps)
 import Echidna.Types.InterWorker
-  ( AgentId(..), BroadcastMsg(..), FuzzerCmd(..), Message(..), Reply(..)
+  ( AgentId(..), BroadcastMsg(..), Bus, FuzzerCmd(..), Message(..), Reply(..)
   , WrappedMessage(..) )
 import Echidna.Types.Signature (SolCallPrototype)
 import Echidna.Types.Solidity (SolConf(..))
@@ -78,7 +82,7 @@ type ToolRun = Map Text Value -> IO (Either Text Text)
 -- been finding. Only visible as it goes past on the bus, so something has to
 -- be listening the whole time.
 data StatusState = StatusState
-  { lastCoverageTime :: !(Maybe UTCTime)
+  { lastCoverageTime :: !Double
   , recentFunctions :: ![Text]
   }
 
@@ -92,28 +96,57 @@ maxRecentFunctions = 10
 replyTimeout :: Int
 replyTimeout = 300_000_000 -- 300 s
 
--- | Serve MCP over HTTP on the given port until the process ends. Blocks, so
--- run it on its own thread.
-runMCPServer :: Env -> [IORef WorkerState] -> Int -> IO ()
-runMCPServer env workerRefs port = do
-  statusRef <- newIORef (StatusState Nothing [])
-  void $ forkIO $ trackCoverage env statusRef
+-- | Bind before starting the campaign. Do not accept requests until every
+-- worker has finished replay and subscribed to the command bus.
+withMCPServer :: MonadUnliftIO m => Env -> [(IORef WorkerState, MVar ())] -> m a -> m a
+withMCPServer env workers campaign = case env.cfg.campaignConf.serverPort of
+  Nothing -> campaign
+  Just port -> do
+    bound <- liftIO newEmptyTMVarIO
+    let onBound = do
+          atomically $ putTMVar bound ()
+          mapM_ (readMVar . snd) workers
+        serve = runMCPServerWith onBound env (map fst workers) (fromIntegral port)
+        endpoint = "MCP server on 127.0.0.1:" <> show port
+    withAsync (liftIO serve) $ \server -> do
+      -- Rethrow startup failures in the caller, including for very short runs.
+      liftIO $ modifyIOError (`ioeSetLocation` endpoint) $
+        atomically $ takeTMVar bound `orElse` waitSTM server
+      link server
+      campaign
 
-  let available = campaignTools env workerRefs statusRef
+-- | Serve MCP over HTTP for workers that are already running.
+runMCPServer :: Env -> [IORef WorkerState] -> Int -> IO ()
+runMCPServer = runMCPServerWith (pure ())
+
+-- | Run the startup hook after binding the socket but before accepting requests.
+runMCPServerWith :: IO () -> Env -> [IORef WorkerState] -> Int -> IO ()
+runMCPServerWith onBound env workerRefs port = do
+  -- Subscribe before workers can publish their first coverage event.
+  bus <- atomically $ dupTChan env.bus
+  statusRef <- newIORef (StatusState 0 [])
+
+  let beforeServing = do
+        onBound
+        -- Start the clock even if replay already covered everything.
+        now <- getMonotonicTime
+        atomicModifyIORef' statusRef $ \s -> (s { lastCoverageTime = now }, ())
+        pushCampaignEvent env $ ServerLog $
+          "MCP server listening on http://127.0.0.1:" <> show port <> "/mcp"
+      available = campaignTools env workerRefs statusRef
       handlers = noHandlers
         { tools = Just (const (pure (map definition available)), call available) }
   -- Warp directly rather than 'runMcpServerHttpWithConfig', which announces
   -- itself with a bare 'putStrLn'. The campaign says it is listening through a
   -- 'Echidna.Types.Worker.ServerLog' event instead, so the line is timestamped
   -- and prefixed like every other one, and Warp's settings stay in our hands.
-  Warp.runSettings
-    ( Warp.setBeforeMainLoop
-        (pushCampaignEvent env $ ServerLog $
-          "MCP server listening on http://127.0.0.1:" <> show port <> "/mcp")
-      $ Warp.setHost "127.0.0.1"
-      $ Warp.setPort port Warp.defaultSettings
-    )
-    (mcpApplication httpConfig serverInfo handlers)
+  withAsync (trackCoverage bus statusRef) $ \_ ->
+    Warp.runSettings
+      ( Warp.setBeforeMainLoop beforeServing
+        $ Warp.setHost "127.0.0.1"
+        $ Warp.setPort port Warp.defaultSettings
+      )
+      (mcpApplication httpConfig serverInfo handlers)
   where
   httpConfig = defaultHttpConfig
     { httpPort = port
@@ -147,22 +180,21 @@ runMCPServer env workerRefs port = do
         Right . either toolError (toolResult . pure . ContentText) <$> tool.run args
 
 -- | Follow the bus, remembering the coverage that goes past.
-trackCoverage :: Env -> IORef StatusState -> IO ()
-trackCoverage env statusRef = do
-  bus <- atomically $ dupTChan env.bus
+trackCoverage :: Bus -> IORef StatusState -> IO ()
+trackCoverage bus statusRef =
   forever $ atomically (readTChan bus) >>= \case
     -- Coverage from replaying the corpus is coverage the campaign already had,
     -- so it says nothing about whether the fuzzer is still making progress.
     WrappedMessage _ (Broadcast (NewCoverageInfo _ txs False)) -> do
-      now <- getCurrentTime
-      modifyIORef' statusRef $ \tracked -> tracked
-        { lastCoverageTime = Just now
+      now <- getMonotonicTime
+      atomicModifyIORef' statusRef $ \tracked -> (StatusState
+        { lastCoverageTime = now
           -- 'takeStrict' rather than 'take': this is updated on every coverage
           -- event and read only when a client asks, so a lazy tail would
           -- retain every sequence the campaign ever found coverage with.
         , recentFunctions =
             takeStrict maxRecentFunctions (lastCall txs : tracked.recentFunctions)
-        }
+        }, ())
     _ -> pure ()
 
 -- | The function the last transaction of a sequence called, which is the one
@@ -181,7 +213,8 @@ campaignTools env workerRefs statusRef =
           \iteration_limit, coverage_points, tests_failed, tests_total, \
           \optimization_values, time_since_last_coverage_sec, \
           \recent_covered_functions, and samples for whatever `sample` was \
-          \asked to record."
+          \asked to record. Before any new coverage, the timer counts seconds \
+          \since the campaign became ready."
       , inputSchema = noArgs
       , run = const (status env workerRefs statusRef)
       }
@@ -286,10 +319,10 @@ status env workerRefs statusRef = do
   tests <- traverse readIORef env.testRefs
   (points, _) <- coverageStats env.coverageRefInit env.coverageRefRuntime
   tracked <- readIORef statusRef
-  now <- getCurrentTime
+  now <- getMonotonicTime
 
   let samples = Map.unionsWith mergeSampleStats (map (.sampledFunctions) workers)
-      secondsSince t = round (diffUTCTime now t) :: Integer
+      secondsSinceCoverage = floor (now - tracked.lastCoverageTime) :: Integer
   pure $ Right $ encodeJson $ object
     [ "corpus_size" .= Corpus.corpusSize corpus
     , "iterations" .= sum (map (.ncalls) workers)
@@ -298,7 +331,7 @@ status env workerRefs statusRef = do
     , "tests_failed" .= length (filter didFail tests)
     , "tests_total" .= length tests
     , "optimization_values" .= map optimizationJson (filter isOptimizationTest tests)
-    , "time_since_last_coverage_sec" .= (secondsSince <$> tracked.lastCoverageTime)
+    , "time_since_last_coverage_sec" .= secondsSinceCoverage
     , "recent_covered_functions" .= tracked.recentFunctions
     , "samples" .= map sampleJson (Map.toList samples)
     ]

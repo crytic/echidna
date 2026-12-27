@@ -1,7 +1,7 @@
 module Tests.Config (configTests) where
 
-import Control.Monad (void)
-import Data.Either (isRight)
+import Control.Monad (forM_, void)
+import Data.Either (isLeft, isRight)
 import Data.Function ((&))
 import Data.Maybe (isJust, isNothing)
 import Data.Yaml qualified as Y
@@ -40,6 +40,14 @@ configTests = testGroup "Configuration tests" $
       assertBool "" $ isNothing (defaultConfig.campaignConf.corpusDir)
   , testCase "coverageDir defaults to Nothing" $
       assertBool "" $ isNothing (defaultConfig.campaignConf.coverageDir)
+  , testCase "MCP server accepts both port boundaries and null" $
+      forM_ [("server: 1", Just 1), ("server: 65535", Just 65535), ("server: null", Nothing)] $
+        \(yaml, expected) -> case Y.decodeEither' yaml of
+          Right (cfg :: EConfig) -> assertEqual (show yaml) expected cfg.campaignConf.serverPort
+          Left e -> assertFailure $ show e
+  , testCase "MCP server rejects invalid ports before narrowing to Word16" $
+      forM_ ["server: -1", "server: 0", "server: 65536", "server: 65537"] $ \yaml ->
+        assertBool (show yaml) $ isLeft (Y.decodeEither' @EConfig yaml)
   , testCase "default.yaml" $ do
       EConfigWithUsage _ bad unset <- parseConfig "basic/default.yaml"
       assertBool ("unused options: " ++ show bad) $ null bad

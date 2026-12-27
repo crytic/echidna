@@ -105,7 +105,7 @@ disableOnchainSources: false
 workers: null
 # show all events from all the transactions, not just the last one
 allEvents: false
-# events server port
+# Local MCP server port (1-65535), null to disable
 server: null
 # whether to add an additional symbolic execution worker
 symExec: false

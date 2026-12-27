@@ -34,7 +34,7 @@ import EVM.Types (Addr, Contract, VM, VMType(Concrete), W256)
 
 import Echidna.ABI
 import Echidna.Agent (runAgent, runAgentWithReady)
-import Echidna.MCP (runMCPServer)
+import Echidna.MCP (withMCPServer)
 import Echidna.Output.Corpus (saveCorpusEvent)
 import Echidna.Output.JSON qualified
 import Echidna.SourceAnalysis.Slither (isEmptySlitherInfo)
@@ -104,12 +104,13 @@ ui vm dict initialCorpus cliSelectedContract = do
         chunkSizes = replicate remainder (baseSize + 1)
                   <> replicate (nFuzzWorkers - remainder) baseSize
 
-  corpusSaverStopVar <- spawnListener (saveCorpusEvent env)
+  -- The server needs the worker refs in ID order before the workers start.
+  workerSlots <- replicateM nworkers $ (,) <$> newIORef initialWorkerState <*> newEmptyMVar
 
   let spawnWorkers = liftIO $ do
-        let (fuzzers, symbolic) = splitAt nFuzzWorkers (zip corpusChunks [0..(nworkers-1)])
-        spawned <- forM (symbolic <> fuzzers) $ \(corpus, wid) -> do
-          worker@(_, ready) <- spawnWorker env perWorkerTestLimit corpus wid
+        let (fuzzers, symbolic) = splitAt nFuzzWorkers (zip3 corpusChunks [0..] workerSlots)
+        spawned <- forM (symbolic <> fuzzers) $ \(corpus, wid, slot@(_, ready)) -> do
+          worker <- spawnWorker env perWorkerTestLimit corpus wid slot
           -- Subscribe the symbolic worker before fuzzers can publish coverage.
           when (workerIDToType conf.campaignConf wid == SymbolicWorker) $ readMVar ready
           pure worker
@@ -117,21 +118,9 @@ ui vm dict initialCorpus cliSelectedContract = do
         -- independent of startup order, including when there are no fuzzers.
         let (spawnedSymbolic, spawnedFuzzers) = splitAt (length symbolic) spawned
             ordered = spawnedFuzzers <> spawnedSymbolic
-        pure (map fst ordered, map snd ordered)
+        pure ordered
 
-      -- The MCP server answers for the campaign as it runs, reading worker
-      -- state through the workers' own refs. Wait until every fuzzing worker
-      -- has replayed its initial corpus and subscribed to the command bus
-      -- before accepting clients; a broadcast written before a worker
-      -- subscribes is intentionally dropped by TChan. Symbolic workers signal
-      -- readiness after subscribing to campaign events.
-      spawnMCPServer workers readyVars =
-        forM_ conf.campaignConf.serverPort $ \port ->
-          void $ liftIO $ forkIO $ do
-            mapM_ readMVar readyVars
-            runMCPServer env (map snd workers) (fromIntegral port)
-
-  case effectiveMode of
+  withMCPServer env workerSlots $ case effectiveMode of
     Interactive -> do
       -- Channel to push events to update UI
       uiChannel <- liftIO $ newBChan 1000
@@ -140,8 +129,8 @@ ui vm dict initialCorpus cliSelectedContract = do
       -- Attach the log/event forwarder before workers start so early worker
       -- events (like startup logs) are not lost by dupTChan.
       uiEventsForwarderStopVar <- spawnListener forwardEvent
-      (workers, readyVars) <- spawnWorkers
-      spawnMCPServer workers readyVars
+      corpusSaverStopVar <- spawnListener (saveCorpusEvent env)
+      workers <- spawnWorkers
 
       ticker <- liftIO . forkIO . forever $ do
         threadDelay 200_000 -- 200 ms
@@ -212,8 +201,8 @@ ui vm dict initialCorpus cliSelectedContract = do
       -- Attach the log/event forwarder before workers start so early worker
       -- events (like startup logs) are not lost by dupTChan.
       uiEventsForwarderStopVar <- spawnListener forwardEvent
-      (workers, readyVars) <- spawnWorkers
-      spawnMCPServer workers readyVars
+      corpusSaverStopVar <- spawnListener (saveCorpusEvent env)
+      workers <- spawnWorkers
 
       -- Handles ctrl-c
       liftIO $ forM_ [sigINT, sigTERM] $ \sig ->
@@ -255,10 +244,7 @@ ui vm dict initialCorpus cliSelectedContract = do
 
   where
 
-  spawnWorker env testLimit corpusChunk workerId = do
-    stateRef <- newIORef initialWorkerState
-    readyVar <- newEmptyMVar
-
+  spawnWorker env testLimit corpusChunk workerId (stateRef, readyVar) = do
     let fuzzerAgent corpus limit =
           FuzzerAgent { fuzzerId = workerId
                       , initialVm = vm
@@ -308,7 +294,7 @@ ui vm dict initialCorpus cliSelectedContract = do
       liftIO $ atomically $
         writeTChan env.eventQueue (time, WorkerEvent workerId workerType (WorkerStopped stopReason))
 
-    pure ((threadId, stateRef), readyVar)
+    pure (threadId, stateRef)
 
   -- | Get a snapshot of all worker states
   workerStates workers =
