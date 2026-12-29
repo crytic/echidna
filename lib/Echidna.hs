@@ -134,6 +134,7 @@ mkEnv cfg buildOutput tests world slitherInfo = do
   corpusRef <- newIORef mempty
   testRefs <- traverse newIORef tests
   fetchSession <- EVM.Fetch.mkSession cfg.campaignConf.corpusDir (fromIntegral <$> cfg.rpcBlock)
+  prefetchFailures <- newIORef 0
   contractNameCache <- newIORef mempty
   useColor <- hNowSupportsANSI stdout
   -- TODO put in real path
@@ -144,7 +145,7 @@ mkEnv cfg buildOutput tests world slitherInfo = do
         | contract <- Map.elems contracts
         , method <- Map.elems contract.abiMap
         ]
-  pure $ Env { cfg, dapp, codehashMap, fetchSession, contractNameCache
+  pure $ Env { cfg, dapp, codehashMap, fetchSession, prefetchFailures, contractNameCache
              , chainId, eventQueue, bus, coverageRefInit, coverageRefRuntime, corpusRef, testRefs, world
              , slitherInfo, useColor, functionSelectors
              }

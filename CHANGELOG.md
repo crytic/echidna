@@ -1,5 +1,6 @@
 ## Unreleased
 
+* Added `rpcPrefetch` to batch on-chain storage reads with a trusted RPC. It defaults to off because it sends local bytecode, calldata and state to the provider.
 * Updated hevm to `e2bf379b` with fixes for overlapping array writes, nested Keccak hangs, tuple ABI signatures and contract creation, plus faster concrete execution and improved symbolic arithmetic and array inputs.
 * Verification reports an error instead of a false proof when a method's minimum ABI calldata size exceeds the symbolic buffer limit
 * Function selectors of the compiled contracts are computed once, instead of hashing the signature again for every generated transaction
