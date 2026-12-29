@@ -31,10 +31,10 @@ import System.Process qualified as P
 
 import EVM (bytecode, replaceCodeOfSelf, loadContract, exec1, clearTStorages, currentContract)
 import EVM.ABI
-import EVM.Concrete.Blocks (Program, Scratch, newScratch, prepareProgram, runConcreteBlocks)
+import EVM.Concrete.Blocks (Program, newScratch, prepareProgram, runConcreteBlocks)
 import EVM.Dapp (DappInfo)
 import EVM.Effects (defaultConfig)
-import EVM.Exec (exec, vmForEthrunCreation)
+import EVM.Exec (vmForEthrunCreation)
 import EVM.Fetch qualified
 import EVM.Format (hexText, showTraceTree)
 import EVM.Types hiding (Env, Gas)
@@ -236,7 +236,36 @@ execTx
   => VM Concrete
   -> Tx
   -> m (VMResult Concrete, VM Concrete)
-execTx vm tx = runStateT (execTxWith (fromEVM (exec defaultConfig)) tx) vm
+execTx vm tx = do
+  programs <- asks (.stackPrograms)
+  -- Share decoded code across workers, but keep the mutable stack scratch
+  -- local to this transaction, including any resumes after VM queries.
+  buffer <- liftIO newScratch
+  let ignore _ () = pure ()
+      blocks current () = do
+        program <- prepareProgram programs current.state.code
+        runConcreteBlocks buffer program ignore ignore current ()
+  runStateT (execTxWith (fst <$> runVM blocks ()) tx) vm
+
+-- | Run until a result or a query. Each block stops immediately before
+-- an instruction that needs an ordinary step, including out-of-gas checks.
+runVM
+  :: (MonadIO m, MonadState (VM Concrete) m)
+  => (VM Concrete -> a -> IO (VM Concrete, a))
+  -> a
+  -> m (VMResult Concrete, a)
+runVM blocks start = do
+  (result, vm', end) <- liftIO . loop start =<< get
+  put vm'
+  pure (result, end)
+  where
+    loop !ctx !vm = case vm.result of
+      Just result -> pure (result, vm, ctx)
+      Nothing -> do
+        (before, ctx') <- blocks vm ctx
+        vm' <- stToIO $ execStateT (exec1 defaultConfig) before
+        loop ctx' vm'
+{-# INLINE runVM #-}
 
 -- | A type alias for the context we carry while executing instructions
 type CoverageContext = (Bool, Maybe (VMut.IOVector CoverageInfo, Int))
@@ -258,9 +287,16 @@ execTxWithCov
 execTxWithCov tx = do
   env <- ask
 
+  buffer <- liftIO newScratch
   covContextRef <- liftIO $ newIORef (False, Nothing)
 
-  r <- execTxWith (execCov env covContextRef) tx
+  -- Preserve the last covered instruction and growth flag across VM queries.
+  let execute = do
+        ctx <- liftIO $ readIORef covContextRef
+        (result, (_, ctx')) <- runVM (blocks env buffer) (Nothing, ctx)
+        liftIO $ writeIORef covContextRef ctx'
+        pure result
+  r <- execTxWith execute tx
 
   (grew, lastLoc) <- liftIO $ readIORef covContextRef
 
@@ -277,41 +313,18 @@ execTxWithCov tx = do
 
   pure (r, grew || grew')
   where
-    -- the same as EVM.exec but collects coverage, will stop on a query
-    execCov env covContextRef = do
-      vm <- get
-      -- Preserve coverage state across VM queries.
-      ctx <- liftIO $ readIORef covContextRef
-      (r, vm', ctx') <- liftIO $ do
-        buffer <- newScratch
-        loop buffer Nothing ctx vm
-      liftIO $ writeIORef covContextRef ctx'
-      put vm'
-      pure r
-      where
-      -- | Repeatedly exec a step and add coverage until we have an end result
-      loop :: Scratch -> Maybe CoverageCache -> CoverageContext -> VM Concrete
-           -> IO (VMResult Concrete, VM Concrete, CoverageContext)
-      loop buffer cache !ctx !vm = case vm.result of
-        Nothing -> do
-          cache' <- case cache of
-            Just c | c.cachedCode == vm.state.code -> pure c { cachedCode = vm.state.code }
-            _ -> lookupCoverage env vm
-          let depth = length vm.frames
-              mask = if depth < 64 then bit depth else 0
-              visit = visitCoverage cache' mask
-          -- All instructions up to the ordinary step share one coverage vector.
-          -- Retain the final position in that vector until the run finishes.
-          (before, local) <- runConcreteBlocks buffer cache'.stackProgram visit (visitBlock cache' mask) vm emptyVisits
-          visits <- visit before.state.pc local
-          let ctx'' = finishVisits cache' visits ctx
-          vm' <- stepVM before
-          loop buffer (Just cache') ctx'' vm'
-        Just r -> pure (r, vm, ctx)
-
-      -- | Execute one instruction on the EVM
-      stepVM :: VM Concrete -> IO (VM Concrete)
-      stepVM = stToIO . execStateT (exec1 defaultConfig)
+    blocks env buffer vm (cache, ctx) = do
+      cache' <- case cache of
+        Just c | c.cachedCode == vm.state.code -> pure c { cachedCode = vm.state.code }
+        _ -> lookupCoverage env vm
+      let depth = length vm.frames
+          mask = if depth < 64 then bit depth else 0
+          visit = visitCoverage cache' mask
+      -- All instructions up to the ordinary step share one coverage vector.
+      (before, local) <- runConcreteBlocks buffer cache'.stackProgram visit (visitBlock cache' mask) vm emptyVisits
+      visits <- visit before.state.pc local
+      let !ctx' = finishVisits cache' visits ctx
+      pure (before, (Just cache', ctx'))
 
 -- | Both callers have checked the vector bounds. Return the accumulated
 -- growth flag so a block need only construct its final coverage context.

@@ -8,6 +8,7 @@ import Tests.Compile (compilationTests)
 import Tests.Config (configTests)
 import Tests.Coverage (coverageTests)
 import Tests.Encoding (encodingJSONTests)
+import Tests.Exec (execTests)
 import Tests.Foundry (foundryTests)
 import Tests.FoundryTestGen (foundryTestGenTests)
 import Tests.Integration (integrationTests)
@@ -32,6 +33,7 @@ main = withCurrentDirectory "./tests/solidity" . defaultMain $
            , integrationTests
            , valuesTests
            , coverageTests
+           , execTests
            , abiv2Tests
            , assertionTests
            , overflowTests
