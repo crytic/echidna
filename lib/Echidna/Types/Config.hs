@@ -50,6 +50,7 @@ data EConfig = EConfig
   , allEvents :: Bool
   , rpcUrl :: Maybe Text
   , rpcBlock :: Maybe Word64
+  , rpcPrefetch :: Bool
   , etherscanApiKey :: Maybe Text
   , projectName :: Maybe Text
   , disableOnchainSources :: Bool
@@ -95,6 +96,7 @@ data Env = Env
   , slitherInfo :: Maybe SlitherInfo
   , codehashMap :: CodehashMap
   , fetchSession :: Fetch.Session
+  , prefetchFailures :: IORef Int
   , contractNameCache :: IORef ContractNameCache
   , chainId :: Maybe W256
   , world :: World

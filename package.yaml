@@ -120,6 +120,7 @@ tests:
       - data-dword
       - echidna
       - exceptions
+      - http-types
       - optics-core
       - process
       - semver
@@ -129,6 +130,8 @@ tests:
       - tasty-hunit
       - tasty-quickcheck
       - vector
+      - wai
+      - warp
       - yaml
     when:
         - condition: (os(linux) || os(windows)) && flag(static)

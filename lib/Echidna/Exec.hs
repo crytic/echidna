@@ -9,6 +9,7 @@ module Echidna.Exec
   , pattern Reversion
   ) where
 
+import Control.Concurrent.MVar (readMVar)
 import Control.Monad (when, forM_)
 import Control.Monad.Catch (MonadThrow(..))
 import Control.Monad.Reader (MonadReader, ask, asks)
@@ -39,6 +40,7 @@ import EVM.Types hiding (Env, Gas)
 
 import Echidna.Events (emptyEvents)
 import Echidna.Onchain (safeFetchContractFrom, safeFetchSlotFrom)
+import Echidna.Onchain.Prefetch (prefetchSlots)
 import Echidna.SourceMapping (lookupUsingCodehashOrInsert)
 import Echidna.SymExec.Symbolic (forceBuf)
 import Echidna.Transaction
@@ -105,15 +107,16 @@ execTxWith executeTx tx = do
     case tx.call of
       NoCall -> pure $ VMSuccess (ConcreteBuf "")
       _ -> do
-        vmResult <- runFully
+        vmResult <- runFully vmBeforeTx 0
         handleErrorsAndConstruction vmResult vmBeforeTx
         fromEVM clearTStorages
         pure vmResult
   where
-  runFully = do
+  runFully vmBeforeTx !fetched = do
     config <- asks (.cfg)
     -- TODO: Is the latest block a good default? It makes fuzzing hard to reproduce. Rethink this.
-    let rpcBlock = maybe EVM.Fetch.Latest (EVM.Fetch.BlockNumber . fromIntegral) config.rpcBlock
+    let resume = runFully vmBeforeTx fetched
+        rpcBlock = maybe EVM.Fetch.Latest (EVM.Fetch.BlockNumber . fromIntegral) config.rpcBlock
 
     vmResult <- executeTx
     -- For queries, we halt execution because the VM needs some additional
@@ -139,28 +142,30 @@ execTxWith executeTx tx = do
             -- TODO: How should we fail here? RPC is not configured but VM
             -- wants to fetch
             fromEVM (continuation emptyAccount)
-        runFully -- resume execution
+        resume
 
-      -- A previously unknown slot is required
-      Just q@(PleaseFetchSlot addr slot continuation) -> do
-        case config.rpcUrl of
-          Just rpcUrl -> do
-            session <- asks (.fetchSession)
-            ret <- liftIO $ safeFetchSlotFrom session rpcBlock rpcUrl addr slot
-            case ret of
-              EVM.Fetch.FetchSuccess value status -> do
-                -- Log only in text mode, ignoring quiet flag as this is important info
-                when (status == EVM.Fetch.Fresh) $ logMsg $ "Fetched new slot: " <> show q
-                fromEVM (continuation value)
-              EVM.Fetch.FetchFailure _ -> do
-                fromEVM (continuation 0)
-              EVM.Fetch.FetchError e -> do
-                error $ "ERROR: Failed to fetch slot: " <> show q <> " " <> T.unpack e
-          Nothing -> do
-            --logMsg $ "ERROR: Requested RPC but it is not configured: " <> show q
-            -- Use the zero slot
-            fromEVM (continuation 0)
-        runFully -- resume execution
+      -- Only speculate on a fourth cache miss. Short transactions and
+      -- replays served by the cache should never make a speculative RPC.
+      Just q@(PleaseFetchSlot addr slot continuation) -> case config.rpcUrl of
+        Nothing -> fromEVM (continuation 0) >> resume
+        Just rpcUrl -> do
+          env <- ask
+          let session = env.fetchSession
+          attempt <- if config.rpcPrefetch && fetched == (3 :: Int)
+            then liftIO $ Map.notMember (addr, slot) . (.slotCache) <$> readMVar session.sharedCache
+            else pure False
+          when attempt $ liftIO (prefetchSlots env rpcBlock rpcUrl vmBeforeTx tx) >>= \case
+            Nothing -> logMsg "Slot prefetch failed. Fetching slots individually."
+            Just 0 -> pure ()
+            Just n -> logMsg $ "Prefetched " <> show n <> " slots"
+          (value, fresh) <- liftIO (safeFetchSlotFrom session rpcBlock rpcUrl addr slot) >>= \case
+            EVM.Fetch.FetchSuccess value status -> pure (value, status == EVM.Fetch.Fresh)
+            EVM.Fetch.FetchFailure _ -> pure (0, False)
+            EVM.Fetch.FetchError e ->
+              error $ "ERROR: Failed to fetch slot: " <> show q <> " " <> T.unpack e
+          when fresh $ logMsg $ "Fetched new slot: " <> show q
+          fromEVM (continuation value)
+          runFully vmBeforeTx (if fresh || attempt then fetched + 1 else fetched)
 
       -- Execute a FFI call
       Just (PleaseDoFFI (cmd : args) envs continuation) -> do
@@ -171,12 +176,12 @@ execTxWith executeTx tx = do
         let encodedResponse = encodeAbiValue $
               AbiTuple (V.fromList [AbiBytesDynamic . hexText . T.strip . T.pack $ stdout])
         fromEVM (continuation encodedResponse)
-        runFully
+        resume
 
       Just (PleaseReadEnv var continuation) -> do
         value <- liftIO $ lookupEnv var
         fromEVM (continuation $ fromMaybe "" value)
-        runFully -- resume execution
+        resume
 
       -- No queries to answer, the tx is fully executed and the result is final
       _ -> pure vmResult

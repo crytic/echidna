@@ -19,6 +19,7 @@ import Tests.Replay (replayTests)
 import Tests.Research (researchTests)
 import Tests.Sample (sampleTests)
 import Tests.Seed (seedTests)
+import Tests.Slots (slotsTests)
 import Tests.Symbolic (symbolicTests)
 import Tests.Values (valuesTests)
 
@@ -28,6 +29,7 @@ main = withCurrentDirectory "./tests/solidity" . defaultMain $
            [ configTests
            , compilationTests
            , seedTests
+           , slotsTests
            , mutatorTests
            , integrationTests
            , valuesTests

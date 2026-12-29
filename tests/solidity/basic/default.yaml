@@ -97,6 +97,9 @@ maxValue: 100000000000000000000 # 100 eth
 rpcUrl: null
 # block number to use when fetching over RPC
 rpcBlock: null
+# Batch storage reads using eth_createAccessList and eth_call with state overrides.
+# Enable only with a trusted RPC. This sends local bytecode, calldata and state to it.
+rpcPrefetch: false
 # Etherscan API key
 etherscanApiKey: null
 # Disable on-chain coverage reports and fetching of sources from Sourcify and Etherscan

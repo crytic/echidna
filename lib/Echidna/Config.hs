@@ -77,6 +77,7 @@ instance FromJSON EConfigWithUsage where
               <*> v ..:? "allEvents" ..!= False
               <*> v ..:? "rpcUrl"
               <*> v ..:? "rpcBlock"
+              <*> v ..:? "rpcPrefetch" ..!= False
               <*> v ..:? "etherscanApiKey"
               <*> v ..:? "projectName"
               <*> v ..:? "disableOnchainSources" ..!= False
