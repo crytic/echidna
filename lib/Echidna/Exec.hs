@@ -22,6 +22,7 @@ import Data.Maybe (fromMaybe, fromJust)
 import Data.Text qualified as T
 import Data.Vector qualified as V
 import Data.Vector.Storable qualified as VS
+import Data.Vector.Unboxed qualified as U
 import Data.Vector.Unboxed.Mutable qualified as VMut
 import Optics.Core
 import Optics.State.Operators
@@ -30,9 +31,10 @@ import System.Process qualified as P
 
 import EVM (bytecode, replaceCodeOfSelf, loadContract, exec1, clearTStorages, currentContract)
 import EVM.ABI
+import EVM.Concrete.Blocks (Program, newScratch, prepareProgram, runConcreteBlocks)
 import EVM.Dapp (DappInfo)
 import EVM.Effects (defaultConfig)
-import EVM.Exec (exec, vmForEthrunCreation)
+import EVM.Exec (vmForEthrunCreation)
 import EVM.Fetch qualified
 import EVM.Format (hexText, showTraceTree)
 import EVM.Types hiding (Env, Gas)
@@ -45,7 +47,7 @@ import Echidna.Transaction
 import Echidna.Types (ExecException(..), fromEVM, emptyAccount)
 import Echidna.Types.Campaign (CampaignConf(..))
 import Echidna.Types.Config (Env(..), EConfig(..), UIConf(..), OperationMode(..), OutputFormat(Text))
-import Echidna.Types.Coverage (CoverageInfo)
+import Echidna.Types.Coverage (CoverageInfo, StackDepths)
 import Echidna.Types.Solidity (SolConf(..))
 import Echidna.Types.Tx (TxCall(..), Tx(call, dst, delay), TxResult(..), initialTimestamp, initialBlockNumber, getResult)
 import Echidna.Utility (getTimestamp, timePrefix)
@@ -107,7 +109,12 @@ execTxWith executeTx tx = do
       _ -> do
         vmResult <- runFully
         handleErrorsAndConstruction vmResult vmBeforeTx
-        fromEVM clearTStorages
+        -- hevm finalizes successful calls before returning the result.
+        -- Reversions can restore the VM snapshot taken before the transaction.
+        case (vmResult, tx.call) of
+          (VMSuccess _, SolCall _) -> pure ()
+          (VMSuccess _, SolCalldata _) -> pure ()
+          _ -> fromEVM clearTStorages
         pure vmResult
   where
   runFully = do
@@ -229,15 +236,45 @@ execTx
   => VM Concrete
   -> Tx
   -> m (VMResult Concrete, VM Concrete)
-execTx vm tx = runStateT (execTxWith (fromEVM (exec defaultConfig)) tx) vm
+execTx vm tx = do
+  programs <- asks (.stackPrograms)
+  -- Share decoded code across workers, but keep the mutable stack scratch
+  -- local to this transaction, including any resumes after VM queries.
+  buffer <- liftIO newScratch
+  let ignore _ () = pure ()
+      blocks current () = do
+        program <- prepareProgram programs current.state.code
+        runConcreteBlocks buffer program ignore ignore current ()
+  runStateT (execTxWith (fst <$> runVM blocks ()) tx) vm
+
+-- | Run until a result or a query. Each block stops immediately before
+-- an instruction that needs an ordinary step, including out-of-gas checks.
+runVM
+  :: (MonadIO m, MonadState (VM Concrete) m)
+  => (VM Concrete -> a -> IO (VM Concrete, a))
+  -> a
+  -> m (VMResult Concrete, a)
+runVM blocks start = do
+  (result, vm', end) <- liftIO . loop start =<< get
+  put vm'
+  pure (result, end)
+  where
+    loop !ctx !vm = case vm.result of
+      Just result -> pure (result, vm, ctx)
+      Nothing -> do
+        (before, ctx') <- blocks vm ctx
+        vm' <- stToIO $ execStateT (exec1 defaultConfig) before
+        loop ctx' vm'
+{-# INLINE runVM #-}
 
 -- | A type alias for the context we carry while executing instructions
 type CoverageContext = (Bool, Maybe (VMut.IOVector CoverageInfo, Int))
 
 -- | Coverage data reused while the executing code is unchanged.
 data CoverageCache = CoverageCache
-  { code    :: ContractCode
+  { cachedCode :: ContractCode
     -- ^ Equal code shares coverage across contract addresses.
+  , stackProgram :: Maybe Program
   , opIxMap :: VS.Vector Int
   , covVec  :: Maybe (VMut.IOVector CoverageInfo)
   }
@@ -250,9 +287,16 @@ execTxWithCov
 execTxWithCov tx = do
   env <- ask
 
+  buffer <- liftIO newScratch
   covContextRef <- liftIO $ newIORef (False, Nothing)
 
-  r <- execTxWith (execCov env covContextRef) tx
+  -- Preserve the last covered instruction and growth flag across VM queries.
+  let execute = do
+        ctx <- liftIO $ readIORef covContextRef
+        (result, (_, ctx')) <- runVM (blocks env buffer) (Nothing, ctx)
+        liftIO $ writeIORef covContextRef ctx'
+        pure result
+  r <- execTxWith execute tx
 
   (grew, lastLoc) <- liftIO $ readIORef covContextRef
 
@@ -269,65 +313,98 @@ execTxWithCov tx = do
 
   pure (r, grew || grew')
   where
-    -- the same as EVM.exec but collects coverage, will stop on a query
-    execCov env covContextRef = do
-      vm <- get
-      -- Preserve coverage state across VM queries.
-      ctx <- liftIO $ readIORef covContextRef
-      (r, vm', ctx') <- liftIO $ loop Nothing ctx vm
-      liftIO $ writeIORef covContextRef ctx'
-      put vm'
-      pure r
-      where
-      -- | Repeatedly exec a step and add coverage until we have an end result
-      loop
-        :: Maybe CoverageCache -> CoverageContext -> VM Concrete
-        -> IO (VMResult Concrete, VM Concrete, CoverageContext)
-      loop cache !ctx !vm = case vm.result of
-        Nothing -> do
-          (cache', ctx') <- addCoverage env cache ctx vm
-          vm' <- stepVM vm
-          loop (Just cache') ctx' vm'
-        Just r -> pure (r, vm, ctx)
+    blocks env buffer vm (cache, ctx) = do
+      cache' <- case cache of
+        Just c | c.cachedCode == vm.state.code -> pure c { cachedCode = vm.state.code }
+        _ -> lookupCoverage env vm
+      let depth = length vm.frames
+          mask = if depth < 64 then bit depth else 0
+          visit = visitCoverage cache' mask
+      -- All instructions up to the ordinary step share one coverage vector.
+      (before, local) <- runConcreteBlocks buffer cache'.stackProgram visit (visitBlock cache' mask) vm emptyVisits
+      visits <- visit before.state.pc local
+      let !ctx' = finishVisits cache' visits ctx
+      pure (before, (Just cache', ctx'))
 
-      -- | Execute one instruction on the EVM
-      stepVM :: VM Concrete -> IO (VM Concrete)
-      stepVM = stToIO . execStateT (exec1 defaultConfig)
+-- | Both callers have checked the vector bounds. Return the accumulated
+-- growth flag so a block need only construct its final coverage context.
+recordPC :: VS.Vector Int -> VMut.IOVector CoverageInfo -> StackDepths -> Int -> Bool -> IO Bool
+recordPC opIxMap vec mask pc grew = do
+  let (opIxs, depthBits, resultBits) = VMut.unzip3 vec
+  depths <- VMut.unsafeRead depthBits pc
+  if mask /= 0 && depths .&. mask == 0
+    then do
+      results <- VMut.unsafeRead resultBits pc
+      VMut.unsafeWrite opIxs pc (fromMaybe 0 (opIxMap VS.!? pc))
+      VMut.unsafeWrite depthBits pc (depths .|. mask)
+      VMut.unsafeWrite resultBits pc (results `setBit` fromEnum Stop)
+      pure True
+    else pure grew
+{-# INLINE recordPC #-}
 
--- | Add current location to the CoverageMap
-addCoverage
-  :: Env -> Maybe CoverageCache -> CoverageContext -> VM Concrete
-  -> IO (CoverageCache, CoverageContext)
-addCoverage env cache ctx@(grew, _) !vm = do
-  cache'@CoverageCache{opIxMap, covVec} <- case cache of
-    -- Keep this code object to make the next equality check cheap.
-    Just c | c.code == vm.state.code ->
-      pure CoverageCache { code = vm.state.code
-                         , opIxMap = c.opIxMap
-                         , covVec = c.covVec
-                         }
-    _ -> lookupCoverage env vm
+-- Zero denotes an empty run. Each valid PC is below the vector length,
+-- so PC + 1 fits in Int. A negative value records coverage growth.
+newtype RunVisits = RunVisits Int
 
-  ctx' <- case covVec of
-    Nothing -> pure ctx
-    Just vec -> do
-      let pc = vm.state.pc
-          depth = length vm.frames
-      -- TODO: no-op when pc is out-of-bounds. This shouldn't happen but
-      -- we observed this in some real-world scenarios. This is likely a
-      -- bug in another place, investigate.
-      -- ... this should be fixed now, since we use `codeContract` instead
-      -- of `contract` for everything; it may be safe to remove this check.
-      if pc >= VMut.length vec then pure ctx else
-        VMut.read vec pc >>= \case
-          (_, depths, results) | depth < 64 && not (depths `testBit` depth) -> do
-            let opIx = fromMaybe 0 $ opIxMap VS.!? pc
-            VMut.write vec pc (opIx, depths `setBit` depth, results `setBit` fromEnum Stop)
-            pure (True, Just (vec, pc))
-          _ ->
-            pure (grew, Just (vec, pc))
+emptyVisits :: RunVisits
+emptyVisits = RunVisits 0
 
-  pure (cache', ctx')
+withVisit :: Bool -> Int -> RunVisits
+withVisit grew pc = RunVisits (if grew then negate (pc+1) else pc+1)
+
+grewDuring :: RunVisits -> Bool
+grewDuring (RunVisits n) = n < 0
+
+lastVisit :: RunVisits -> Int
+lastVisit (RunVisits n) = abs n - 1
+
+finishVisits :: CoverageCache -> RunVisits -> CoverageContext -> CoverageContext
+finishVisits CoverageCache{covVec = Just vec} visits (grew, previous)
+  | pc >= 0 = (grew || grewDuring visits, Just (vec, pc))
+  | otherwise = (grew, previous)
+  where pc = lastVisit visits
+finishVisits _ _ ctx = ctx
+
+visitCoverage :: CoverageCache -> StackDepths -> Int -> RunVisits -> IO RunVisits
+visitCoverage CoverageCache{opIxMap, covVec = Just vec} depth pc visits
+  | pc >= 0 && pc < VMut.length vec = do
+      grew <- recordPC opIxMap vec depth pc (grewDuring visits)
+      pure (withVisit grew pc)
+visitCoverage _ _ _ visits = pure visits
+
+visitBlock :: CoverageCache -> StackDepths -> U.Vector Int -> RunVisits -> IO RunVisits
+visitBlock CoverageCache{opIxMap, covVec = Just vec} depth pcs visits
+  | not (U.null pcs), lastPC < VMut.length vec =
+      if depth == 0 then pure (withVisit (grewDuring visits) lastPC)
+      else check 0
+  where
+    n = U.length pcs
+    -- Predecoded PC arrays are nonnegative and strictly increasing.
+    lastPC = U.unsafeIndex pcs (n-1)
+    (_, depthBits, _) = VMut.unzip3 vec
+
+    check !i
+      | i == n = pure (withVisit (grewDuring visits) lastPC)
+      | otherwise = do
+          let pc = U.unsafeIndex pcs i
+          seen <- VMut.unsafeRead depthBits pc
+          if seen .&. depth /= 0 then check (i+1) else record i (grewDuring visits)
+
+    record !i !grew
+      | i == n = pure (withVisit grew lastPC)
+      | otherwise = do
+          changed <- recordPC opIxMap vec depth (U.unsafeIndex pcs i) grew
+          record (i+1) changed
+visitBlock CoverageCache{opIxMap, covVec = Just vec} depth pcs visits = loop 0 (grewDuring visits) (-1)
+  where
+    loop !i !grew !lastPC
+      | i == U.length pcs = pure (if lastPC < 0 then visits else withVisit grew lastPC)
+      | otherwise = do
+          let pc = U.unsafeIndex pcs i
+          if pc >= VMut.length vec then loop (i+1) grew lastPC else do
+            changed <- recordPC opIxMap vec depth pc grew
+            loop (i+1) changed pc
+visitBlock _ _ _ visits = pure visits
 
 lookupCoverage :: Env -> VM Concrete -> IO CoverageCache
 lookupCoverage env vm = do
@@ -348,7 +425,9 @@ lookupCoverage env vm = do
       forM_ [0..size-1] $ \i -> VMut.write vec i (-1, 0, 0)
       pure $ Just vec
 
-  pure CoverageCache { code = vm.state.code
+  stackProgram <- prepareProgram env.stackPrograms vm.state.code
+  pure CoverageCache { cachedCode = vm.state.code
+                     , stackProgram
                      , opIxMap = contract.opIxMap
                      , covVec = maybeCovVec
                      }

@@ -555,6 +555,7 @@ abiCalldataCached :: SelectorCache -> SolCall -> ByteString
 abiCalldataCached cache call@(_, values) =
   case Map.lookup sig cache of
     Nothing -> abiCalldata (encodeSig sig) args
+    Just selectorBytes | null values -> selectorBytes
     Just selectorBytes -> BSLazy.toStrict . runPut $ do
       putByteString selectorBytes
       putAbi (AbiTuple args)

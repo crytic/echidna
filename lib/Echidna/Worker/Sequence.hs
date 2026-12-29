@@ -22,7 +22,7 @@ import Control.Monad.State.Strict
   (MonadIO, MonadState(..), StateT(..), gets, modify')
 import Data.Binary.Get (runGetOrFail)
 import Data.ByteString.Lazy qualified as LBS
-import Data.IORef (atomicModifyIORef')
+import Data.IORef (atomicModifyIORef', readIORef)
 import Data.List qualified as List
 import Data.Map (Map, (\\))
 import Data.Map qualified as Map
@@ -42,7 +42,7 @@ import Echidna.Events (extractEventValues)
 import Echidna.Exec
 import Echidna.SymExec.Symbolic (forceAddr)
 import Echidna.Test
-import Echidna.Test.State (updateTests)
+import Echidna.Test.State (updateTestRef)
 import Echidna.Types.Campaign
 import Echidna.Types.Config
 import Echidna.Types.Corpus (Corpus, corpusSize)
@@ -269,11 +269,21 @@ evalSeq
   -> (VM Concrete -> Tx -> m (result, VM Concrete))
   -> [Tx]
   -> m ([(Tx, result)], VM Concrete)
-evalSeq vm0 execFunc = go vm0 [] where
-  go vm executedSoFar toExecute = do
+evalSeq vm0 execFunc txs = do
+  env <- ask
+  let prepareCheck = prepareTestChecks env.dapp
+      prepare ref = do
+        test <- readIORef ref
+        check <- prepareCheck test.testType
+        pure (ref, check)
+  checks <- liftIO $ traverse prepare env.testRefs
+  go checks vm0 [] txs
+  where
+  go checks vm executedSoFar toExecute = do
     -- NOTE: we do reverse here because we build up this list by prepending,
     -- see the last line of this function.
-    updateTests (updateOpenTest vm (reverse executedSoFar))
+    let reproducer = reverse executedSoFar
+    forM_ checks $ \(ref, check) -> updateTestRef (updateOpenTest check vm reproducer) ref
     case toExecute of
       [] -> pure ([], vm)
       (tx:remainingTxs) -> do
@@ -285,20 +295,21 @@ evalSeq vm0 execFunc = go vm0 [] where
         -- NOTE: we don't use the intermediate VMs, just the last one. If any of
         -- the intermediate VMs are needed, they can be put next to the result
         -- of each transaction - `m ([(Tx, result, VM)])`
-        (remaining, vm'') <- go vm' (tx:executedSoFar) remainingTxs
+        (remaining, vm'') <- go checks vm' (tx:executedSoFar) remainingTxs
         pure ((tx, result) : remaining, vm'')
 
 -- | Update an open test after checking if it is falsified by the 'reproducer'
 updateOpenTest
   :: (MonadIO m, MonadThrow m, MonadRandom m, MonadReader Env m, MonadState WorkerState m)
-  => VM Concrete -- ^ VM after applying potential reproducer
+  => (EchidnaTest -> VM Concrete -> m (TestValue, VM Concrete))
+  -> VM Concrete -- ^ VM after applying potential reproducer
   -> [Tx] -- ^ potential reproducer
   -> EchidnaTest
   -> m (Maybe EchidnaTest)
-updateOpenTest vm reproducer test = do
+updateOpenTest check vm reproducer test = do
   case test.state of
     Open -> do
-      (testValue, vm') <- checkETest test vm
+      (testValue, vm') <- check test vm
       let result = getResultFromVM vm'
       case testValue of
         BoolValue False -> do
